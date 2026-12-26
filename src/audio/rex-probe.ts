@@ -178,11 +178,29 @@ async function defaultRunner(
   args: string[],
   timeoutMs: number,
 ): Promise<{ stdout: string; stderr: string }> {
+  const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+  // Never inherit a stale pane/session from whichever transient shell spawned the daemon.
+  delete cleanEnv.REX_BLOCK;
+  delete cleanEnv.REX_SESSION;
+  delete cleanEnv.REX_WINDOW;
   const { stdout, stderr } = await execFileAsync(file, args, {
     timeout: timeoutMs,
     maxBuffer: 256 * 1024,
+    env: cleanEnv,
   });
   return { stdout, stderr };
+}
+
+function parseSessionIds(stdout: string): string[] {
+  try {
+    const parsed = JSON.parse(stdout) as { sessions?: Array<{ session_id?: unknown }> };
+    if (!Array.isArray(parsed.sessions)) return [];
+    return parsed.sessions
+      .map((s) => (typeof s?.session_id === "string" ? s.session_id.trim() : ""))
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 
 export function resolveRexBin(configured?: string): string {
@@ -232,6 +250,44 @@ export class RexProbe implements RexProbeAdapter {
   }
 
   async getSpeakerStatus(): Promise<RexSpeakerStatus> {
+    let sessionIds: string[] = [];
+    try {
+      const { stdout } = await this.runner(
+        this.rexBin,
+        ["api", "call", "session.list", "--color", "never", "--autostart=false"],
+        this.timeoutMs,
+      );
+      sessionIds = parseSessionIds(stdout);
+    } catch {
+      sessionIds = [];
+    }
+
+    if (sessionIds.length > 0) {
+      const results = await Promise.all(
+        sessionIds.map(async (sessionId) => {
+          try {
+            const { stdout } = await this.runner(
+              this.rexBin,
+              ["speaker", "status", "-s", sessionId, "--color", "never", "--autostart=false"],
+              this.timeoutMs,
+            );
+            return parseRexSpeakerStatus(stdout);
+          } catch {
+            return { ...DEFAULT_UNAVAILABLE_STATUS };
+          }
+        }),
+      );
+
+      const streaming = results.find((r) => r.available && r.streaming);
+      if (streaming) return streaming;
+
+      const ready = results.find((r) => r.available && r.ready);
+      if (ready) return ready;
+
+      const available = results.find((r) => r.available);
+      if (available) return available;
+    }
+
     try {
       const { stdout } = await this.runner(
         this.rexBin,

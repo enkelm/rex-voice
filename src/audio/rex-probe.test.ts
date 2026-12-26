@@ -119,10 +119,28 @@ test("RexProbe.getSpeakerStatus never throws when rex binary is missing or fails
 test("RexProbe.getSpeakerStatus parses mocked runner stdout", async () => {
   const probe = new RexProbe({
     runner: async (_file, args) => {
+      if (args[0] === "api") {
+        return {
+          stdout: JSON.stringify({
+            sessions: [
+              { session_id: "session:idle-1" },
+              { session_id: "session:active-2" },
+            ],
+          }),
+          stderr: "",
+        };
+      }
       assert.ok(args.includes("speaker"));
       assert.ok(args.includes("status"));
+      if (args.includes("session:active-2")) {
+        return {
+          stdout:
+            "backend    coreaudio_driver\nready      yes\ndevice     Rex Speaker\nplaying    no\nsource     client:iphone (streaming: yes)\n",
+          stderr: "",
+        };
+      }
       return {
-        stdout: "backend    coreaudio_driver\nready      yes\ndevice     Rex Speaker\nplaying    no\nsource     iphone\n",
+        stdout: "backend    coreaudio_driver\nready      yes\ndevice     Rex Speaker\nplaying    no\nsource     none\n",
         stderr: "",
       };
     },
@@ -133,7 +151,7 @@ test("RexProbe.getSpeakerStatus parses mocked runner stdout", async () => {
   assert.equal(status.ready, true);
   assert.equal(status.device, "Rex Speaker");
   assert.equal(status.streaming, true);
-  assert.equal(status.clientId, "iphone");
+  assert.equal(status.clientId, "client:iphone");
   assert.equal(status.playing, false);
 });
 

@@ -64,6 +64,7 @@ export class VoiceDaemonEngine {
   private draining = false;
   private isShutdown = false;
   private readonly inFlightTurns = new Set<string>();
+  private readonly lastMcpSpeakByBlock = new Map<string, { clipId: string; at: number }>();
   private readonly idleWaiters = new Set<() => void>();
 
   private lastRexStreaming?: boolean;
@@ -145,9 +146,9 @@ export class VoiceDaemonEngine {
       };
     }
 
-    // 1. Turn deduplication for hook calls.
-    if (source === "hook" && req.turnKey) {
-      if (this.store.hasTurnSpoken(req.turnKey) || this.inFlightTurns.has(req.turnKey)) {
+    // 1. Turn deduplication for hook calls (exact turnKey OR recent MCP voice_reply on same Rex pane).
+    if (source === "hook") {
+      if (req.turnKey && (this.store.hasTurnSpoken(req.turnKey) || this.inFlightTurns.has(req.turnKey))) {
         const existingId = this.store.getTurnClipId(req.turnKey);
         const existing = existingId ? this.store.get(existingId) : undefined;
         const clip = existing ?? this.buildSkippedClip(req, source);
@@ -158,6 +159,21 @@ export class VoiceDaemonEngine {
           skipped: true,
           reason: "turn-already-spoken",
         };
+      }
+
+      if (req.blockId) {
+        const recentMcp = this.lastMcpSpeakByBlock.get(req.blockId);
+        if (recentMcp && Date.now() - recentMcp.at < 30_000) {
+          const existing = this.store.get(recentMcp.clipId);
+          const clip = existing ?? this.buildSkippedClip(req, source);
+          return {
+            clip,
+            audioUrl: clip.id ? this.audioUrlFor(clip.id) : "",
+            deduped: true,
+            skipped: true,
+            reason: "recent-mcp-reply",
+          };
+        }
       }
     }
 
@@ -253,6 +269,9 @@ export class VoiceDaemonEngine {
     const saved = this.store.add(clip);
     if (req.turnKey) {
       this.store.markTurnSpoken(req.turnKey, saved.id);
+    }
+    if (source === "mcp" && req.blockId) {
+      this.lastMcpSpeakByBlock.set(req.blockId, { clipId: saved.id, at: Date.now() });
     }
     this.store.prune(this.config.audio.maxClips);
 

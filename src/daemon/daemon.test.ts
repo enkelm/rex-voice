@@ -239,6 +239,26 @@ describe("VoiceDaemonEngine", () => {
       assert.equal(second.clip.id, first.clip.id);
       assert.equal(h.tts.synthCalls.length, 1);
       assert.equal(h.player.played.length, 1);
+
+      // Also deduplicate hook calls on the same blockId right after an MCP voice_reply
+      const mcpReply = await h.engine.speak({
+        text: "Done via MCP",
+        source: "mcp",
+        agent: "agy",
+        blockId: "block:same-pane",
+      });
+      const hookFollowup = await h.engine.speak({
+        text: "Sent a voice clip via MCP...",
+        source: "hook",
+        agent: "agy",
+        blockId: "block:same-pane",
+        turnKey: "agy-stop:conv-1:different-hash",
+      });
+      await h.engine.waitForIdle();
+      assert.equal(mcpReply.skipped, undefined);
+      assert.equal(hookFollowup.deduped, true);
+      assert.equal(hookFollowup.skipped, true);
+      assert.equal(hookFollowup.reason, "recent-mcp-reply");
     } finally {
       await h.cleanup();
     }

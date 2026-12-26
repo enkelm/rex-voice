@@ -1,7 +1,8 @@
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import { access, mkdir, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { fixWavHeader, probeAudioDurationMs } from "../audio/player.js";
 import type {
@@ -70,21 +71,39 @@ export function readProcessRssBytes(pid: number): number {
   }
 }
 
-async function isExecutableOnPath(cmd: string): Promise<boolean> {
+async function resolveExecutable(cmd: string): Promise<string | null> {
   if (cmd.includes("/")) {
     try {
       await access(cmd, fsConstants.X_OK);
-      return true;
+      return cmd;
     } catch {
-      return false;
+      return null;
     }
   }
   try {
-    await execFileAsync("which", [cmd], { timeout: 1500 });
-    return true;
+    const { stdout } = await execFileAsync("which", [cmd], { timeout: 1500 });
+    const found = stdout.trim().split(/\r?\n/)[0]?.trim();
+    if (found) return found;
   } catch {
-    return false;
+    // Fall through to standard user/Homebrew bin directories.
   }
+
+  const home = homedir();
+  const candidates = [
+    join("/opt/homebrew/bin", cmd),
+    join("/usr/local/bin", cmd),
+    join(home, ".local/bin", cmd),
+    join(home, ".cargo/bin", cmd),
+  ];
+  for (const candidate of candidates) {
+    try {
+      await access(candidate, fsConstants.X_OK);
+      return candidate;
+    } catch {
+      continue;
+    }
+  }
+  return null;
 }
 
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
@@ -425,8 +444,8 @@ export class PocketTtsAdapter implements TtsAdapter {
     }
 
     if (this.config.pocketTtsBin?.trim()) {
-      const bin = this.config.pocketTtsBin.trim();
-      if (await isExecutableOnPath(bin)) {
+      const bin = await resolveExecutable(this.config.pocketTtsBin.trim());
+      if (bin) {
         return {
           command: bin,
           args: ["serve", "--host", "127.0.0.1", "--port", String(this.port)],
@@ -435,18 +454,20 @@ export class PocketTtsAdapter implements TtsAdapter {
       return null;
     }
 
-    if (await isExecutableOnPath("pocket-tts")) {
+    const pocketBin = await resolveExecutable("pocket-tts");
+    if (pocketBin) {
       return {
-        command: "pocket-tts",
+        command: pocketBin,
         args: ["serve", "--host", "127.0.0.1", "--port", String(this.port)],
       };
     }
 
-    if (await isExecutableOnPath("uvx")) {
+    const uvxBin = await resolveExecutable("uvx");
+    if (uvxBin) {
       // Pin tokenizers<1 because pocket-tts 4.0.1 calls Tokenizer.get_vocab_size()
       // which was removed in tokenizers 1.0+.
       return {
-        command: "uvx",
+        command: uvxBin,
         args: [
           "--with",
           "tokenizers<1",
