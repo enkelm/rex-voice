@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "rex.voice",
+	"version": "0.1.0",
+	"title": "Rex Voice",
+	"description": "Synthesize spoken voice replies via rex-voice and proxy clip audio through Pi Roam.",
+	"requires": ["pi.harness"]
+}

@@ -1,0 +1,478 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { describe, it } from "node:test";
+import { defaultConfig } from "../config.js";
+import { ClipStore } from "../store/clip-store.js";
+import type {
+  AudioPlayerAdapter,
+  AudioPlayOptions,
+  ClipRecord,
+  NotifierAdapter,
+  NotifyOptions,
+  NotifyResult,
+  RexProbeAdapter,
+  RexSpeakerStatus,
+  SynthesizeOptions,
+  SynthesizeResult,
+  TtsAdapter,
+  TtsWorkerStatus,
+} from "../types.js";
+import { VoiceDaemonEngine } from "./engine.js";
+import { VoiceHttpServer } from "./server.js";
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+class FakeTts implements TtsAdapter {
+  readonly name = "pocket-tts" as const;
+  synthCalls: Array<{ text: string; voice?: string; outputPath: string }> = [];
+  unloaded = false;
+  payloadBytes = Buffer.from("RIFF0123456789abcdefghijklmnopqrstuvwxyzWAVEdata0123456789");
+
+  async isAvailable(): Promise<boolean> {
+    return true;
+  }
+
+  async synthesize(text: string, opts: SynthesizeOptions): Promise<SynthesizeResult> {
+    this.synthCalls.push({ text, voice: opts.voice, outputPath: opts.outputPath });
+    mkdirSync(dirname(opts.outputPath), { recursive: true });
+    writeFileSync(opts.outputPath, this.payloadBytes);
+    return {
+      audioPath: opts.outputPath,
+      durationMs: 250,
+      mimeType: "audio/wav",
+      backend: this.name,
+    };
+  }
+
+  status(): TtsWorkerStatus {
+    return {
+      backend: this.name,
+      warm: !this.unloaded,
+      idleTimeoutMs: 60_000,
+    };
+  }
+
+  async unload(): Promise<void> {
+    this.unloaded = true;
+  }
+}
+
+class FakePlayer implements AudioPlayerAdapter {
+  playDelayMs = 25;
+  activeCount = 0;
+  maxConcurrent = 0;
+  played: Array<{ audioPath: string; device?: string }> = [];
+  stoppedCount = 0;
+
+  async play(audioPath: string, opts?: AudioPlayOptions): Promise<void> {
+    this.activeCount += 1;
+    if (this.activeCount > this.maxConcurrent) {
+      this.maxConcurrent = this.activeCount;
+    }
+    this.played.push({ audioPath, device: opts?.device });
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        if (opts?.signal?.aborted) {
+          reject(new Error("aborted"));
+          return;
+        }
+        const timer = setTimeout(resolve, this.playDelayMs);
+        opts?.signal?.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(timer);
+            reject(new Error("aborted"));
+          },
+          { once: true },
+        );
+      });
+    } finally {
+      this.activeCount -= 1;
+    }
+  }
+
+  stop(): void {
+    this.stoppedCount += 1;
+  }
+
+  isPlaying(): boolean {
+    return this.activeCount > 0;
+  }
+}
+
+class FakeRexProbe implements RexProbeAdapter {
+  status: RexSpeakerStatus = {
+    available: true,
+    ready: true,
+    device: "Rex Speaker",
+    streaming: false,
+    playing: false,
+  };
+  deepLinkEnabled = true;
+
+  async getSpeakerStatus(): Promise<RexSpeakerStatus> {
+    return { ...this.status };
+  }
+
+  isWorkerPane(): boolean {
+    return false;
+  }
+
+  buildSessionDeepLink(sessionId?: string, blockId?: string): string | undefined {
+    if (!this.deepLinkEnabled || !sessionId) return undefined;
+    return `rex://session/${sessionId}${blockId ? `?block=${blockId}` : ""}`;
+  }
+}
+
+class FakeNotifier implements NotifierAdapter {
+  readonly name = "fake-ntfy";
+  configured = true;
+  notifications: Array<{ clip: ClipRecord; opts?: NotifyOptions }> = [];
+
+  isConfigured(): boolean {
+    return this.configured;
+  }
+
+  async notify(clip: ClipRecord, opts?: NotifyOptions): Promise<NotifyResult> {
+    this.notifications.push({ clip, opts });
+    return { sent: true, statusCode: 200 };
+  }
+}
+
+function makeHarness(overrides?: { mode?: "off" | "on" | "auto"; reconnectPollIntervalMs?: number }) {
+  const dir = mkdtempSync(join(tmpdir(), "rex-voice-daemon-test-"));
+  const config = defaultConfig(dir);
+  config.port = 0;
+  config.mode = overrides?.mode ?? "auto";
+  config.audio.catchupOnRexReconnect = overrides?.reconnectPollIntervalMs !== undefined;
+  config.ntfy.clipBaseUrl = "https://mac.tailnet.ts.net:47821";
+
+  const store = new ClipStore(dir);
+  const tts = new FakeTts();
+  const player = new FakePlayer();
+  const rexProbe = new FakeRexProbe();
+  const notifier = new FakeNotifier();
+
+  const engine = new VoiceDaemonEngine({
+    config,
+    store,
+    tts,
+    player,
+    rexProbe,
+    notifier,
+    reconnectPollIntervalMs: overrides?.reconnectPollIntervalMs,
+  });
+
+  return {
+    dir,
+    config,
+    store,
+    tts,
+    player,
+    rexProbe,
+    notifier,
+    engine,
+    cleanup: async () => {
+      await engine.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+describe("VoiceDaemonEngine", () => {
+  it("plays 5 concurrent speak() calls strictly FIFO with zero overlap", async () => {
+    const h = makeHarness({ mode: "on" });
+    try {
+      h.player.playDelayMs = 20;
+
+      const responses = await Promise.all([
+        h.engine.speak({ text: "One", source: "cli", agent: "claude" }),
+        h.engine.speak({ text: "Two", source: "cli", agent: "codex" }),
+        h.engine.speak({ text: "Three", source: "cli", agent: "pi" }),
+        h.engine.speak({ text: "Four", source: "cli", agent: "agy" }),
+        h.engine.speak({ text: "Five", source: "cli", agent: "claude" }),
+      ]);
+
+      await h.engine.waitForIdle();
+
+      assert.equal(h.player.maxConcurrent, 1, "parallel agents must never overlap playback");
+      assert.equal(h.player.played.length, 5);
+      assert.deepEqual(
+        h.player.played.map((p) => p.audioPath),
+        responses.map((r) => r.clip.audioPath),
+      );
+      for (const r of responses) {
+        assert.equal(h.store.get(r.clip.id)?.status, "played");
+        assert.equal(h.store.get(r.clip.id)?.sink, "local");
+      }
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("deduplicates repeated hook turns with the same turnKey", async () => {
+    const h = makeHarness({ mode: "on" });
+    try {
+      const first = await h.engine.speak({
+        text: "Build finished",
+        source: "hook",
+        agent: "claude",
+        turnKey: "claude-stop:s1:turn-99",
+      });
+      const second = await h.engine.speak({
+        text: "Build finished",
+        source: "hook",
+        agent: "claude",
+        turnKey: "claude-stop:s1:turn-99",
+      });
+
+      await h.engine.waitForIdle();
+
+      assert.equal(first.skipped, undefined);
+      assert.equal(second.deduped, true);
+      assert.equal(second.skipped, true);
+      assert.equal(second.clip.id, first.clip.id);
+      assert.equal(h.tts.synthCalls.length, 1);
+      assert.equal(h.player.played.length, 1);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("enforces mode matrix (off / auto / on / pane override / forceSpeak)", async () => {
+    const h = makeHarness({ mode: "off" });
+    try {
+      // mode = off -> hook skipped
+      const rOff = await h.engine.speak({ text: "Ignored", source: "hook", agent: "claude" });
+      assert.equal(rOff.skipped, true);
+      assert.equal(rOff.reason, "mode-off");
+
+      // mode = auto + rexSpeaker not streaming -> hook skipped
+      h.engine.setMode("auto");
+      h.rexProbe.status.streaming = false;
+      const rAutoIdle = await h.engine.speak({ text: "Idle auto", source: "hook", agent: "claude" });
+      assert.equal(rAutoIdle.skipped, true);
+      assert.equal(rAutoIdle.reason, "rex-speaker-not-streaming");
+
+      // pane override -> on for block "b1" speaks locally even when global mode is auto
+      h.engine.setMode("on", "b1");
+      const rPaneOn = await h.engine.speak({
+        text: "Pane override",
+        source: "hook",
+        agent: "claude",
+        blockId: "b1",
+      });
+      await h.engine.waitForIdle();
+      assert.equal(rPaneOn.skipped, undefined);
+      assert.equal(h.store.get(rPaneOn.clip.id)?.sink, "local");
+
+      // mode = auto + rexSpeaker streaming -> plays to rex-speaker
+      h.rexProbe.status.streaming = true;
+      const rAutoLive = await h.engine.speak({
+        text: "Live on phone",
+        source: "hook",
+        agent: "codex",
+      });
+      await h.engine.waitForIdle();
+      assert.equal(rAutoLive.skipped, undefined);
+      assert.equal(h.store.get(rAutoLive.clip.id)?.sink, "rex-speaker");
+      assert.equal(h.player.played.at(-1)?.device, "Rex Speaker");
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("marks clips unheard and fires notifier when away, but suppresses notifier when muted", async () => {
+    const h = makeHarness({ mode: "auto" });
+    try {
+      h.rexProbe.status.streaming = false;
+
+      // Direct HTTP speak in auto mode with no live sink -> unheard + notify with deep link
+      const away1 = await h.engine.speak({
+        text: "Need your approval",
+        source: "http",
+        agent: "claude",
+        sessionId: "sess-42",
+        blockId: "blk-7",
+      });
+      await h.engine.waitForIdle();
+
+      assert.equal(h.store.get(away1.clip.id)?.status, "unheard");
+      assert.equal(h.store.get(away1.clip.id)?.sink, "unheard");
+      assert.equal(h.notifier.notifications.length, 1);
+      assert.equal(h.notifier.notifications[0]?.opts?.clickUrl, "rex://session/sess-42?block=blk-7");
+
+      // Without deep link, falls back to clipBaseUrl
+      h.rexProbe.deepLinkEnabled = false;
+      const away2 = await h.engine.speak({
+        text: "Second update",
+        source: "http",
+        agent: "codex",
+      });
+      await h.engine.waitForIdle();
+      assert.equal(h.notifier.notifications.length, 2);
+      assert.equal(
+        h.notifier.notifications[1]?.opts?.clickUrl,
+        `https://mac.tailnet.ts.net:47821/clips/${away2.clip.id}/audio`,
+      );
+
+      // When explicitly muted -> unheard, NO notification fired
+      h.engine.setMuted(true);
+      const mutedRes = await h.engine.speak({
+        text: "Muted clip",
+        source: "cli",
+        agent: "cli",
+      });
+      await h.engine.waitForIdle();
+      assert.equal(h.store.get(mutedRes.clip.id)?.status, "unheard");
+      assert.equal(h.notifier.notifications.length, 2, "explicit mute must not fire notifier");
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("replays archived clip without re-synthesizing and supports autoplay=false", async () => {
+    const h = makeHarness({ mode: "on" });
+    try {
+      const saved = await h.engine.speak({
+        text: "Archive only first",
+        source: "cli",
+        autoplay: false,
+      });
+      assert.equal(h.store.get(saved.clip.id)?.status, "played");
+      assert.equal(h.store.get(saved.clip.id)?.sink, "none");
+      assert.equal(h.tts.synthCalls.length, 1);
+      assert.equal(h.player.played.length, 0);
+
+      const replayed = h.engine.replay(saved.clip.id);
+      assert.equal(replayed?.id, saved.clip.id);
+      await h.engine.waitForIdle();
+
+      assert.equal(h.tts.synthCalls.length, 1, "replay must NOT re-synthesize");
+      assert.equal(h.player.played.length, 1);
+      assert.equal(h.player.played[0]?.audioPath, saved.clip.audioPath);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("auto-catches up unheard clips when Rex Speaker reconnects", async () => {
+    const h = makeHarness({ mode: "auto", reconnectPollIntervalMs: 30 });
+    try {
+      h.rexProbe.status.streaming = false;
+      const res = await h.engine.speak({ text: "Missed while away", source: "http" });
+      await h.engine.waitForIdle();
+      assert.equal(h.store.get(res.clip.id)?.status, "unheard");
+
+      // Simulate Rex Speaker reconnecting
+      h.rexProbe.status.streaming = true;
+      await sleep(90);
+      await h.engine.waitForIdle();
+
+      assert.equal(h.store.get(res.clip.id)?.status, "played");
+      assert.equal(h.store.get(res.clip.id)?.sink, "rex-speaker");
+    } finally {
+      await h.cleanup();
+    }
+  });
+});
+
+describe("VoiceHttpServer", () => {
+  it("serves health, speak, clips, HTTP Range 206 audio, playback routes, CORS, and mobile HTML", async () => {
+    const h = makeHarness({ mode: "on" });
+    const server = new VoiceHttpServer(h.engine, { host: "127.0.0.1", port: 0 });
+    await server.start();
+
+    try {
+      // CORS preflight
+      const optRes = await fetch(`${server.baseUrl}/speak`, { method: "OPTIONS" });
+      assert.equal(optRes.status, 204);
+      assert.equal(optRes.headers.get("access-control-allow-origin"), "*");
+
+      // GET / mobile HTML page
+      const htmlRes = await fetch(`${server.baseUrl}/`);
+      assert.equal(htmlRes.status, 200);
+      const html = await htmlRes.text();
+      assert.ok(html.includes("audioSession.type"), "mobile page should configure audioSession.type");
+      assert.ok(html.includes('"transient"'), "mobile page should set transient audioSession");
+      assert.ok(html.includes("<audio"), "mobile page should include inline audio element");
+
+      // POST /speak
+      const speakRes = await fetch(`${server.baseUrl}/speak`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "Hello via HTTP", agent: "claude", autoplay: false }),
+      });
+      assert.equal(speakRes.status, 200);
+      const spoken = (await speakRes.json()) as { clip: ClipRecord; audioUrl: string };
+      assert.ok(spoken.clip.id);
+      assert.equal(spoken.audioUrl, `${server.baseUrl}/clips/${spoken.clip.id}/audio`);
+
+      // GET /clips & GET /clips/:id
+      const listRes = await fetch(`${server.baseUrl}/clips?limit=10`);
+      const listData = (await listRes.json()) as { clips: ClipRecord[] };
+      assert.equal(listData.clips.length, 1);
+
+      const getRes = await fetch(`${server.baseUrl}/clips/${spoken.clip.id}`);
+      const getData = (await getRes.json()) as { clip: ClipRecord };
+      assert.equal(getData.clip.text, "Hello via HTTP");
+
+      // HEAD /clips/:id/audio
+      const headRes = await fetch(spoken.audioUrl, { method: "HEAD" });
+      assert.equal(headRes.status, 200);
+      assert.equal(headRes.headers.get("accept-ranges"), "bytes");
+      assert.equal(Number(headRes.headers.get("content-length")), h.tts.payloadBytes.length);
+
+      // GET /clips/:id/audio with Range: bytes=0-15 -> 206 Partial Content
+      const rangeRes = await fetch(spoken.audioUrl, {
+        headers: { Range: "bytes=0-15" },
+      });
+      assert.equal(rangeRes.status, 206);
+      assert.equal(rangeRes.headers.get("accept-ranges"), "bytes");
+      assert.equal(
+        rangeRes.headers.get("content-range"),
+        `bytes 0-15/${h.tts.payloadBytes.length}`,
+      );
+      assert.equal(rangeRes.headers.get("content-length"), "16");
+      const rangeBuf = Buffer.from(await rangeRes.arrayBuffer());
+      assert.equal(rangeBuf.length, 16);
+      assert.deepEqual(rangeBuf, h.tts.payloadBytes.subarray(0, 16));
+
+      // Full 200 GET /clips/:id/audio
+      const fullRes = await fetch(spoken.audioUrl);
+      assert.equal(fullRes.status, 200);
+      const fullBuf = Buffer.from(await fullRes.arrayBuffer());
+      assert.deepEqual(fullBuf, h.tts.payloadBytes);
+
+      // Playback controls
+      const muteRes = await fetch(`${server.baseUrl}/playback/mute`, { method: "POST" });
+      assert.deepEqual(await muteRes.json(), { ok: true, muted: true });
+
+      const unmuteRes = await fetch(`${server.baseUrl}/playback/unmute`, { method: "POST" });
+      assert.deepEqual(await unmuteRes.json(), { ok: true, muted: false });
+
+      const modeRes = await fetch(`${server.baseUrl}/playback/mode`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "auto" }),
+      });
+      assert.equal(((await modeRes.json()) as { mode: string }).mode, "auto");
+
+      // GET /health
+      const healthRes = await fetch(`${server.baseUrl}/health`);
+      const health = (await healthRes.json()) as { ok: boolean; mode: string; port: number };
+      assert.equal(health.ok, true);
+      assert.equal(health.mode, "auto");
+      assert.equal(health.port, server.port);
+    } finally {
+      await server.stop();
+      await h.cleanup();
+      assert.equal(h.tts.unloaded, true);
+    }
+  });
+});

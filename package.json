@@ -14,7 +14,7 @@
     "build": "tsc && chmod +x dist/cli/index.js",
     "build:native": "bash scripts/build-native.sh",
     "build:all": "npm run build && npm run build:native",
-    "test": "npm run build && node --test dist/**/*.test.js",
+    "test": "npm run build && node --test 'dist/**/*.test.js'",
     "typecheck": "tsc --noEmit"
   },
   "engines": {

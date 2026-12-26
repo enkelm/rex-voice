@@ -1,0 +1,14 @@
+{
+	"name": "@rex-voice/pi-roam",
+	"version": "0.1.0",
+	"type": "module",
+	"exports": {
+		"./contract": "./contract.ts"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-roam": "^1.10.0"
+	},
+	"devDependencies": {
+		"@earendil-works/pi-roam": "1.11.0"
+	}
+}

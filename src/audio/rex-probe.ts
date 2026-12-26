@@ -1,0 +1,207 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import type { RexProbeAdapter, RexSpeakerStatus } from "../types.js";
+
+const execFileAsync = promisify(execFile);
+
+export type CommandRunner = (
+  file: string,
+  args: string[],
+  timeoutMs: number,
+) => Promise<{ stdout: string; stderr: string }>;
+
+export interface RexProbeOptions {
+  rexBin?: string;
+  timeoutMs?: number;
+  runner?: CommandRunner;
+}
+
+const DEFAULT_UNAVAILABLE_STATUS: RexSpeakerStatus = {
+  available: false,
+  ready: false,
+  streaming: false,
+  playing: false,
+};
+
+function isTruthyFlag(value?: string): boolean {
+  if (!value) return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized !== "" && normalized !== "0" && normalized !== "false" && normalized !== "no";
+}
+
+function parseYesNo(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  return normalized === "yes" || normalized === "true" || normalized === "1";
+}
+
+function isNoneValue(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  return (
+    normalized === "" ||
+    normalized === "none" ||
+    normalized === "-" ||
+    normalized === "no" ||
+    normalized === "false"
+  );
+}
+
+/**
+ * Parse `rex speaker status` output (both column-aligned `key   value` and `key: value` formats).
+ */
+export function parseRexSpeakerStatus(stdout: string): RexSpeakerStatus {
+  let recognized = false;
+  let ready = false;
+  let device: string | undefined;
+  let playing = false;
+  let streaming = false;
+  let clientId: string | undefined;
+
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    const match = line.match(/^([a-zA-Z0-9_-]+)\s*(?::\s*|\s+)(.*)$/);
+    if (!match?.[1] || match[2] === undefined) continue;
+
+    const key = match[1].toLowerCase();
+    const value = match[2].trim();
+
+    switch (key) {
+      case "backend":
+        recognized = true;
+        break;
+      case "ready":
+        recognized = true;
+        ready = parseYesNo(value);
+        break;
+      case "device":
+        recognized = true;
+        if (!isNoneValue(value)) {
+          device = value;
+        }
+        break;
+      case "playing":
+        recognized = true;
+        playing = parseYesNo(value);
+        break;
+      case "streaming":
+        recognized = true;
+        streaming = parseYesNo(value);
+        break;
+      case "source":
+      case "owner":
+      case "client":
+      case "client_id":
+      case "clientid":
+        recognized = true;
+        if (!isNoneValue(value)) {
+          streaming = true;
+          clientId = value;
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  if (!recognized) {
+    return { ...DEFAULT_UNAVAILABLE_STATUS };
+  }
+
+  return {
+    available: true,
+    ready,
+    ...(device ? { device } : {}),
+    streaming,
+    ...(clientId ? { clientId } : {}),
+    playing,
+  };
+}
+
+/**
+ * Detect background `rex-agents` worker panes so background workers stay quiet by default.
+ * Set `REX_VOICE_ALLOW_WORKER=1` to override and allow worker speech.
+ */
+export function isWorkerPane(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (isTruthyFlag(env.REX_VOICE_ALLOW_WORKER)) {
+    return false;
+  }
+
+  if (
+    isTruthyFlag(env.REX_AGENT_WORKER) ||
+    isTruthyFlag(env.REX_AGENTS_WORKER) ||
+    isTruthyFlag(env.REX_WORKER) ||
+    Boolean(env.REX_WORKER_ID?.trim())
+  ) {
+    return true;
+  }
+
+  const role = env.REX_AGENT_ROLE?.trim().toLowerCase();
+  if (role === "worker") {
+    return true;
+  }
+
+  const lifecycle = env.REX_AGENT_LIFECYCLE?.trim().toLowerCase();
+  if (lifecycle === "worker" || lifecycle === "ephemeral") {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Build a Rex session deep link (`rex://session/<id>`), stripping any `session:` prefix
+ * emitted by `rex whoami` / Rex environment variables.
+ */
+export function buildSessionDeepLink(sessionId?: string, _blockId?: string): string | undefined {
+  const trimmed = sessionId?.trim();
+  if (!trimmed) return undefined;
+  const normalized = trimmed.replace(/^session:/i, "").trim();
+  if (!normalized) return undefined;
+  return `rex://session/${encodeURIComponent(normalized)}`;
+}
+
+async function defaultRunner(
+  file: string,
+  args: string[],
+  timeoutMs: number,
+): Promise<{ stdout: string; stderr: string }> {
+  const { stdout, stderr } = await execFileAsync(file, args, {
+    timeout: timeoutMs,
+    maxBuffer: 256 * 1024,
+  });
+  return { stdout, stderr };
+}
+
+export class RexProbe implements RexProbeAdapter {
+  private readonly rexBin: string;
+  private readonly timeoutMs: number;
+  private readonly runner: CommandRunner;
+
+  constructor(opts: RexProbeOptions = {}) {
+    this.rexBin = opts.rexBin ?? "rex";
+    this.timeoutMs = opts.timeoutMs ?? 1500;
+    this.runner = opts.runner ?? defaultRunner;
+  }
+
+  async getSpeakerStatus(): Promise<RexSpeakerStatus> {
+    try {
+      const { stdout } = await this.runner(
+        this.rexBin,
+        ["speaker", "status", "--color", "never", "--autostart=false"],
+        this.timeoutMs,
+      );
+      return parseRexSpeakerStatus(stdout);
+    } catch {
+      return { ...DEFAULT_UNAVAILABLE_STATUS };
+    }
+  }
+
+  isWorkerPane(env: NodeJS.ProcessEnv = process.env): boolean {
+    return isWorkerPane(env);
+  }
+
+  buildSessionDeepLink(sessionId?: string, blockId?: string): string | undefined {
+    return buildSessionDeepLink(sessionId, blockId);
+  }
+}
