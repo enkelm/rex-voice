@@ -1,4 +1,7 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import type { RexProbeAdapter, RexSpeakerStatus } from "../types.js";
 
@@ -95,8 +98,17 @@ export function parseRexSpeakerStatus(stdout: string): RexSpeakerStatus {
       case "clientid":
         recognized = true;
         if (!isNoneValue(value)) {
-          streaming = true;
-          clientId = value;
+          const streamMatch = value.match(/^(.*?)\s*\(\s*streaming\s*:\s*([a-zA-Z0-9]+)\s*\)\s*$/i);
+          if (streamMatch) {
+            const rawClient = streamMatch[1]?.trim() ?? "";
+            if (rawClient && !isNoneValue(rawClient)) {
+              clientId = rawClient;
+            }
+            streaming = parseYesNo(streamMatch[2] ?? "");
+          } else {
+            streaming = true;
+            clientId = value;
+          }
         }
         break;
       default:
@@ -173,13 +185,48 @@ async function defaultRunner(
   return { stdout, stderr };
 }
 
+export function resolveRexBin(configured?: string): string {
+  if (configured?.trim()) {
+    return configured.trim();
+  }
+  const envBin = process.env.REX_BIN?.trim();
+  if (envBin && existsSync(envBin)) {
+    return envBin;
+  }
+
+  const pathDirs = (process.env.PATH ?? "").split(":").filter(Boolean);
+  for (const dir of pathDirs) {
+    const candidate = join(dir, "rex");
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+
+  const knownPaths = [
+    join(
+      homedir(),
+      "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex",
+    ),
+    "/Applications/Rex.app/Contents/MacOS/rex",
+    "/opt/homebrew/bin/rex",
+    "/usr/local/bin/rex",
+  ];
+  for (const candidate of knownPaths) {
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+
+  return "rex";
+}
+
 export class RexProbe implements RexProbeAdapter {
   private readonly rexBin: string;
   private readonly timeoutMs: number;
   private readonly runner: CommandRunner;
 
   constructor(opts: RexProbeOptions = {}) {
-    this.rexBin = opts.rexBin ?? "rex";
+    this.rexBin = resolveRexBin(opts.rexBin);
     this.timeoutMs = opts.timeoutMs ?? 1500;
     this.runner = opts.runner ?? defaultRunner;
   }

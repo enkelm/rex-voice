@@ -46,6 +46,42 @@ test("parseRexSpeakerStatus parses colon-separated active streaming output", () 
   });
 });
 
+test("parseRexSpeakerStatus parses real column-aligned active streaming parenthetical format", () => {
+  const streamingYes = [
+    "backend    coreaudio_driver",
+    "ready      yes",
+    "device     Rex Speaker",
+    "playing    no",
+    "source     client:01a2b441-68bb-7778-aea2-1bf7a2bf3b5c (streaming: yes)",
+  ].join("\n");
+
+  assert.deepEqual(parseRexSpeakerStatus(streamingYes), {
+    available: true,
+    ready: true,
+    device: "Rex Speaker",
+    streaming: true,
+    clientId: "client:01a2b441-68bb-7778-aea2-1bf7a2bf3b5c",
+    playing: false,
+  });
+
+  const streamingNo = [
+    "backend    coreaudio_driver",
+    "ready      yes",
+    "device     Rex Speaker",
+    "playing    no",
+    "source     client:01a2b441-68bb-7778-aea2-1bf7a2bf3b5c (streaming: no)",
+  ].join("\n");
+
+  assert.deepEqual(parseRexSpeakerStatus(streamingNo), {
+    available: true,
+    ready: true,
+    device: "Rex Speaker",
+    streaming: false,
+    clientId: "client:01a2b441-68bb-7778-aea2-1bf7a2bf3b5c",
+    playing: false,
+  });
+});
+
 test("parseRexSpeakerStatus handles not-ready and empty output", () => {
   const notReady = parseRexSpeakerStatus("ready      no\ndevice     none\nplaying    no\nsource     none\n");
   assert.deepEqual(notReady, {
