@@ -324,7 +324,6 @@ export class VoiceDaemonEngine {
 
         if (
           effectiveMode === "on" ||
-          item.source === "mcp" ||
           item.source === "cli" ||
           item.forceSpeak ||
           item.replay
