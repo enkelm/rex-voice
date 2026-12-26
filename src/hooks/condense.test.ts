@@ -150,6 +150,40 @@ describe("stop-hook parsing and execution", () => {
       assert.equal(agyIdle?.rawText, "All done!");
       assert.equal(agyIdle?.sessionId, "conv-9");
 
+      // agy-stop reads real PLANNER_RESPONSE transcript entries and skips thinking-only steps
+      const agyTranscriptPath = join(dir, "agy-transcript.jsonl");
+      writeFileSync(
+        agyTranscriptPath,
+        [
+          JSON.stringify({
+            step_index: 10,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            content: "Build succeeded and all checks pass.",
+          }),
+          JSON.stringify({
+            step_index: 11,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            thinking: "internal thoughts only",
+            tool_calls: [{ name: "run_command" }],
+          }),
+        ].join("\n"),
+      );
+      const agyFromTranscript = await parseStopHookInput(
+        "agy-stop",
+        JSON.stringify({
+          fullyIdle: true,
+          conversationId: "conv-10",
+          transcriptPath: agyTranscriptPath,
+        }),
+      );
+      assert.equal(agyFromTranscript?.agent, "agy");
+      assert.equal(agyFromTranscript?.rawText, "Build succeeded and all checks pass.");
+      assert.equal(agyFromTranscript?.sessionId, "conv-10");
+
       const codex = await parseStopHookInput(
         "codex-stop",
         JSON.stringify({ thread_id: "t-7", "last-assistant-message": "Refactored module." }),

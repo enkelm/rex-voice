@@ -252,12 +252,21 @@ describe("VoiceDaemonEngine", () => {
       assert.equal(rOff.skipped, true);
       assert.equal(rOff.reason, "mode-off");
 
-      // mode = auto + rexSpeaker not streaming -> hook skipped
+      // mode = auto + rexSpeaker not streaming + notifier unconfigured -> hook skipped
       h.engine.setMode("auto");
       h.rexProbe.status.streaming = false;
+      h.notifier.configured = false;
       const rAutoIdle = await h.engine.speak({ text: "Idle auto", source: "hook", agent: "claude" });
       assert.equal(rAutoIdle.skipped, true);
       assert.equal(rAutoIdle.reason, "rex-speaker-not-streaming");
+
+      // mode = auto + rexSpeaker not streaming + notifier configured -> archives unheard & notifies
+      h.notifier.configured = true;
+      const rAutoNotify = await h.engine.speak({ text: "Away alert", source: "hook", agent: "claude" });
+      await h.engine.waitForIdle();
+      assert.equal(rAutoNotify.skipped, undefined);
+      assert.equal(h.store.get(rAutoNotify.clip.id)?.status, "unheard");
+      assert.equal(h.notifier.notifications.length, 1);
 
       // pane override -> on for block "b1" speaks locally even when global mode is auto
       h.engine.setMode("on", "b1");

@@ -146,6 +146,12 @@ function extractAssistantTextFromEntry(entry: unknown): string | undefined {
     if (text) return text;
   }
 
+  if (entry.type === "PLANNER_RESPONSE") {
+    const text = extractTextFromContent(entry.content ?? entry.response);
+    if (text) return text;
+    return undefined;
+  }
+
   if (
     isAssistantRole(entry.role) ||
     isAssistantRole(entry.author) ||

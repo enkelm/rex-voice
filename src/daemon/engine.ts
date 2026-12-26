@@ -175,7 +175,7 @@ export class VoiceDaemonEngine {
       if (effectiveMode === "auto" && !req.forceSpeak) {
         const rexStatus = await this.safeGetSpeakerStatus();
         this.lastRexStreaming = rexStatus.streaming;
-        if (!rexStatus.streaming) {
+        if (!rexStatus.streaming && !this.notifier.isConfigured()) {
           return {
             clip: this.buildSkippedClip(req, source),
             audioUrl: "",
