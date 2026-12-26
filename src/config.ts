@@ -54,7 +54,8 @@ export function defaultConfig(dataDir = defaultDataDir()): RexVoiceConfig {
       clipBaseUrl: process.env.REX_VOICE_CLIP_BASE_URL?.trim() || undefined,
     },
     audio: {
-      catchupOnRexReconnect: true,
+      catchupOnRexReconnect: false,
+      announceSource: "on-change",
       maxClips: 500,
     },
     summarize: {

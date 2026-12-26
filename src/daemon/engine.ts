@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { hostname as osHostname } from "node:os";
+import { basename } from "node:path";
 import type { ClipStore } from "../store/clip-store.js";
 import type {
   AudioPlayerAdapter,
@@ -60,11 +61,13 @@ export class VoiceDaemonEngine {
   private paneModes: Record<string, VoiceMode> = {};
   private queue: QueueItem[] = [];
   private playingClipId?: string;
+  private playingSink?: AudioSink;
   private currentAbortController?: AbortController;
   private draining = false;
   private isShutdown = false;
   private readonly inFlightTurns = new Set<string>();
   private readonly lastMcpSpeakByBlock = new Map<string, { clipId: string; at: number }>();
+  private lastAnnouncedSourceKey?: string;
   private readonly idleWaiters = new Set<() => void>();
 
   private lastRexStreaming?: boolean;
@@ -80,13 +83,11 @@ export class VoiceDaemonEngine {
     this.hostLabel = deps.hostname ?? osHostname();
     this.mode = deps.config.mode;
 
-    if (this.config.audio.catchupOnRexReconnect) {
-      const intervalMs = deps.reconnectPollIntervalMs ?? DEFAULT_RECONNECT_POLL_MS;
-      this.reconnectTimer = setInterval(() => {
-        void this.pollReconnect();
-      }, intervalMs);
-      this.reconnectTimer.unref();
-    }
+    const intervalMs = deps.reconnectPollIntervalMs ?? DEFAULT_RECONNECT_POLL_MS;
+    this.reconnectTimer = setInterval(() => {
+      void this.pollReconnect();
+    }, intervalMs);
+    this.reconnectTimer.unref();
   }
 
   private resolveEffectiveMode(blockId?: string): VoiceMode {
@@ -206,6 +207,7 @@ export class VoiceDaemonEngine {
     const id = this.makeClipId();
     const voice = req.voice ?? this.config.tts.agentVoices[agent] ?? this.config.tts.defaultVoice;
     const outputPath = this.store.clipAudioPath(id, "wav");
+    const synthesisText = this.formatSpeechWithSource(agent, req.cwd, text, source);
 
     if (req.turnKey) {
       this.inFlightTurns.add(req.turnKey);
@@ -213,7 +215,7 @@ export class VoiceDaemonEngine {
 
     let synthResult;
     try {
-      synthResult = await this.tts.synthesize(text, {
+      synthResult = await this.tts.synthesize(synthesisText, {
         voice,
         outputPath,
       });
@@ -331,12 +333,15 @@ export class VoiceDaemonEngine {
           continue;
         }
 
-        // Away / no live sink: archive as unheard and notify if configured.
+        // Away / no live sink: archive as unheard and notify once if configured.
         const unheardClip = this.store.update(clip.id, { status: "unheard", sink: "unheard" }) ?? clip;
-        if (this.notifier.isConfigured()) {
+        if (this.notifier.isConfigured() && !unheardClip.notifiedAt) {
           const clickUrl = this.buildNotifyClickUrl(unheardClip);
           try {
-            await this.notifier.notify(unheardClip, { clickUrl });
+            const res = await this.notifier.notify(unheardClip, { clickUrl });
+            if (res.sent) {
+              this.store.update(unheardClip.id, { notifiedAt: new Date().toISOString() });
+            }
           } catch {
             // Never stall playback loop on notification errors.
           }
@@ -352,12 +357,32 @@ export class VoiceDaemonEngine {
     }
   }
 
-  private buildNotifyClickUrl(clip: ClipRecord): string {
-    const deepLink = this.rexProbe.buildSessionDeepLink(clip.sessionId, clip.blockId);
-    if (deepLink) return deepLink;
+  private buildNotifyClickUrl(clip: ClipRecord): string | undefined {
     const base = this.config.ntfy.clipBaseUrl?.trim().replace(/\/+$/, "");
     if (base) return `${base}/clips/${clip.id}/audio`;
-    return this.audioUrlFor(clip.id);
+    return undefined;
+  }
+
+  private formatSpeechWithSource(
+    agent: string,
+    cwd: string | undefined,
+    text: string,
+    source: SpeakSource,
+  ): string {
+    const mode = this.config.audio.announceSource ?? "on-change";
+    if (mode === "never" || source === "cli") {
+      return text;
+    }
+    const project = cwd?.trim() ? basename(cwd.trim().replace(/[\\/]+$/, "")) : "";
+    const cleanProject = project && project !== "/" && project !== "." ? project : "";
+    const sourceKey = `${agent}:${cleanProject}`;
+    const shouldAnnounce = mode === "always" || this.lastAnnouncedSourceKey !== sourceKey;
+    this.lastAnnouncedSourceKey = sourceKey;
+    if (!shouldAnnounce) {
+      return text;
+    }
+    const prefix = cleanProject ? `${agent} in ${cleanProject}.` : `${agent}.`;
+    return `${prefix} ${text}`;
   }
 
   private async playClip(
@@ -366,6 +391,7 @@ export class VoiceDaemonEngine {
     sink: AudioSink,
   ): Promise<void> {
     this.playingClipId = clip.id;
+    this.playingSink = sink;
     this.store.update(clip.id, { status: "playing", sink });
 
     const abortController = new AbortController();
@@ -390,6 +416,7 @@ export class VoiceDaemonEngine {
     } finally {
       if (this.playingClipId === clip.id) {
         this.playingClipId = undefined;
+        this.playingSink = undefined;
       }
       if (this.currentAbortController === abortController) {
         this.currentAbortController = undefined;
@@ -515,14 +542,24 @@ export class VoiceDaemonEngine {
 
   private async pollReconnect(): Promise<void> {
     if (this.isShutdown || this.muted) return;
-    const hasUnheard = this.store.list({ status: "unheard", limit: 1 }).length > 0;
-    if (!hasUnheard) return;
+
+    const playingOnRex = this.playingSink === "rex-speaker";
+    const wantCatchup =
+      this.config.audio.catchupOnRexReconnect &&
+      this.store.list({ status: "unheard", limit: 1 }).length > 0;
+    if (!playingOnRex && !wantCatchup) return;
 
     const status = await this.safeGetSpeakerStatus();
     const wasStreaming = this.lastRexStreaming;
     this.lastRexStreaming = status.streaming;
 
-    if (wasStreaming === false && status.streaming === true) {
+    // If Rex Speaker disconnects mid-clip (e.g. user quit/locked Rex iOS), stop immediately.
+    if (playingOnRex && !status.streaming) {
+      this.stop();
+      return;
+    }
+
+    if (wantCatchup && wasStreaming === false && status.streaming === true) {
       await this.catchup({ forceSpeak: false });
     }
   }

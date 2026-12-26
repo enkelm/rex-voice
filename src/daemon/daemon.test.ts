@@ -321,7 +321,7 @@ describe("VoiceDaemonEngine", () => {
     try {
       h.rexProbe.status.streaming = false;
 
-      // Direct HTTP speak in auto mode with no live sink -> unheard + notify with deep link
+      // Direct HTTP speak in auto mode with no live sink -> unheard + notify using clipBaseUrl
       const away1 = await h.engine.speak({
         text: "Need your approval",
         source: "http",
@@ -333,11 +333,20 @@ describe("VoiceDaemonEngine", () => {
 
       assert.equal(h.store.get(away1.clip.id)?.status, "unheard");
       assert.equal(h.store.get(away1.clip.id)?.sink, "unheard");
+      assert.ok(h.store.get(away1.clip.id)?.notifiedAt);
       assert.equal(h.notifier.notifications.length, 1);
-      assert.equal(h.notifier.notifications[0]?.opts?.clickUrl, "rex://session/sess-42?block=blk-7");
+      assert.equal(
+        h.notifier.notifications[0]?.opts?.clickUrl,
+        `https://mac.tailnet.ts.net:47821/clips/${away1.clip.id}/audio`,
+      );
 
-      // Without deep link, falls back to clipBaseUrl
-      h.rexProbe.deepLinkEnabled = false;
+      // Re-catching up while still offline must NOT send a duplicate notification
+      await h.engine.catchup({ forceSpeak: false });
+      await h.engine.waitForIdle();
+      assert.equal(h.notifier.notifications.length, 1);
+
+      // Without clipBaseUrl, clickUrl is omitted so tapping ntfy never opens a broken URL
+      h.config.ntfy.clipBaseUrl = undefined;
       const away2 = await h.engine.speak({
         text: "Second update",
         source: "http",
@@ -345,10 +354,7 @@ describe("VoiceDaemonEngine", () => {
       });
       await h.engine.waitForIdle();
       assert.equal(h.notifier.notifications.length, 2);
-      assert.equal(
-        h.notifier.notifications[1]?.opts?.clickUrl,
-        `https://mac.tailnet.ts.net:47821/clips/${away2.clip.id}/audio`,
-      );
+      assert.equal(h.notifier.notifications[1]?.opts?.clickUrl, undefined);
 
       // When explicitly muted -> unheard, NO notification fired
       h.engine.setMuted(true);

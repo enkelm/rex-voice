@@ -23,7 +23,7 @@ export function formatNtfyTitle(clip: ClipRecord): string {
   if (!project || project === "/" || project === ".") {
     return sanitizeHeaderValue(agent);
   }
-  return sanitizeHeaderValue(`${agent} · ${project}`);
+  return sanitizeHeaderValue(`${agent} - ${project}`);
 }
 
 export class NtfyNotifier implements NotifierAdapter {

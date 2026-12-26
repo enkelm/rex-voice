@@ -27,6 +27,7 @@ export interface ClipRecord {
   sink?: AudioSink;
   turnKey?: string;
   source?: SpeakSource;
+  notifiedAt?: string;
   error?: string;
 }
 
@@ -115,6 +116,7 @@ export interface NtfyConfig {
 
 export interface AudioConfig {
   catchupOnRexReconnect: boolean;
+  announceSource: "on-change" | "always" | "never";
   maxClips: number;
   nativePlayerBin?: string;
   preferDevice?: string;

@@ -21,9 +21,9 @@ function sampleClip(overrides: Partial<ClipRecord> = {}): ClipRecord {
 }
 
 test("formatNtfyTitle combines agent and project basename", () => {
-  assert.equal(formatNtfyTitle(sampleClip()), "claude · rex-voice");
+  assert.equal(formatNtfyTitle(sampleClip()), "claude - rex-voice");
   assert.equal(formatNtfyTitle(sampleClip({ cwd: undefined })), "claude");
-  assert.equal(formatNtfyTitle(sampleClip({ agent: "codex", cwd: "/tmp/demo/" })), "codex · demo");
+  assert.equal(formatNtfyTitle(sampleClip({ agent: "codex", cwd: "/tmp/demo/" })), "codex - demo");
 });
 
 test("NtfyNotifier posts exact headers, Bearer auth, Click URL, and UTF-8 body", async () => {
@@ -69,7 +69,7 @@ test("NtfyNotifier posts exact headers, Bearer auth, Click URL, and UTF-8 body",
     assert.deepEqual(res, { sent: true, statusCode: 200 });
     assert.equal(reqMethod, "POST");
     assert.equal(reqPath, "/rex-alerts-private");
-    assert.equal(reqHeaders.title, "claude · rex-voice");
+    assert.equal(reqHeaders.title, "claude - rex-voice");
     assert.equal(reqHeaders.priority, "high");
     assert.equal(reqHeaders.tags, "loud_sound");
     assert.equal(reqHeaders.click, "rex://session/01a27abc-627a-785e-96d4-acf668054eda");

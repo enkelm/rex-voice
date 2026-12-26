@@ -416,7 +416,7 @@ export async function runStopHook(
         agent: parsed.agent,
         source: "hook",
         turnKey: parsed.turnKey,
-        sessionId: env.REX_SESSION?.trim() || parsed.sessionId,
+        sessionId: env.REX_SESSION?.trim() || undefined,
         blockId: env.REX_BLOCK?.trim() || undefined,
         cwd: opts.cwd ?? process.cwd(),
       },
