@@ -1,0 +1,27 @@
+{
+  "name": "rex-voice",
+  "version": "0.1.0",
+  "description": "Local voice output daemon, MCP server, Stop hooks, and replayable clip archive for Rex-hosted coding agents and Pi Roam.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "rex-voice": "./dist/cli/index.js"
+  },
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc && chmod +x dist/cli/index.js",
+    "build:native": "bash scripts/build-native.sh",
+    "build:all": "npm run build && npm run build:native",
+    "test": "npm run build && node --test dist/**/*.test.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  }
+}

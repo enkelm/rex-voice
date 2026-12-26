@@ -1,0 +1,7 @@
+node_modules/
+dist/
+bin/rex-voice-play
+*.log
+.DS_Store
+.tmp/
+coverage/
