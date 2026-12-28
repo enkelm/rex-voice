@@ -23,9 +23,13 @@ export { HttpTtsAdapter } from "./tts/http.js";
 export { PocketTtsAdapter } from "./tts/pocket-tts.js";
 export { TtsManager, type TtsManagerOptions } from "./tts/manager.js";
 export {
+  DEFAULT_VOICE_MEMO_PROMPT,
+  cleanLlmVoiceOutput,
   condenseForSpeech,
   condenseForSpeechDeterministic,
   extractSpokenBlock,
+  needsVoiceRewrite,
+  resolveChatCompletionsUrl,
 } from "./hooks/condense.js";
 export {
   extractAssistantFromTranscript,

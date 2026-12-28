@@ -34,7 +34,7 @@ Usage:
   rex-voice mcp
   rex-voice hook <agy-stop|claude-stop|codex-stop|pi-stop>
   rex-voice daemon <run|start|stop|status>
-  rex-voice config [show|path|init|set-ntfy <topic> [--server <url>] [--token <tok>]|set-mode <off|on|auto>]
+  rex-voice config [show|path|init|set-ntfy <topic> [--server <url>] [--token <tok>]|set-mode <off|on|auto>|set-summarizer <url> --model <model> [--api-key <key>] [--timeout <ms>]|clear-summarizer]
   rex-voice setup
 `);
 }
@@ -416,6 +416,41 @@ async function main(argv: string[]): Promise<void> {
         cfg.mode = modeArg;
         saveConfig(cfg, path);
         console.log(`Saved default mode "${modeArg}" in ${path}`);
+        return;
+      }
+      if (sub === "set-summarizer") {
+        const url = rest[1]?.trim();
+        const model = getFlagValue(rest, "--model")?.trim();
+        if (!url || url.startsWith("--") || !model) {
+          console.error(
+            "Usage: rex-voice config set-summarizer <url> --model <model> [--api-key <key>] [--timeout <ms>]",
+          );
+          process.exitCode = 1;
+          return;
+        }
+        const cfg = loadConfig(path);
+        cfg.summarize.url = url;
+        cfg.summarize.model = model;
+        const apiKey = getFlagValue(rest, "--api-key")?.trim();
+        if (apiKey) cfg.summarize.apiKey = apiKey;
+        const timeoutStr = getFlagValue(rest, "--timeout")?.trim();
+        if (timeoutStr && /^\d+$/.test(timeoutStr)) {
+          cfg.summarize.timeoutMs = Number(timeoutStr);
+        }
+        saveConfig(cfg, path);
+        console.log(`Configured HTTP voice summarizer (${model} @ ${url}) in ${path}`);
+        return;
+      }
+      if (sub === "clear-summarizer") {
+        const cfg = loadConfig(path);
+        delete cfg.summarize.url;
+        delete cfg.summarize.model;
+        delete cfg.summarize.apiKey;
+        delete cfg.summarize.prompt;
+        delete cfg.summarize.timeoutMs;
+        delete cfg.summarize.command;
+        saveConfig(cfg, path);
+        console.log(`Cleared voice summarizer config in ${path}`);
         return;
       }
       console.log(JSON.stringify(loadConfig(path), null, 2));

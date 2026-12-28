@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { defaultConfig } from "../config.js";
 import type { SpeakRequest, SpeakResponse } from "../types.js";
-import { condenseForSpeech, condenseForSpeechDeterministic } from "./condense.js";
+import {
+  cleanLlmVoiceOutput,
+  condenseForSpeech,
+  condenseForSpeechDeterministic,
+  needsVoiceRewrite,
+  resolveChatCompletionsUrl,
+} from "./condense.js";
 import { isWorkerPaneEnv, parseStopHookInput, runStopHook } from "./stop-hook.js";
 
 describe("condenseForSpeech", () => {
@@ -97,6 +105,94 @@ export function hiddenCode() {
     });
     assert.ok(fallback.startsWith("This is a long coding agent reply."));
     assert.ok(fallback.length <= 120);
+  });
+
+  it("detects technical artifacts even in short replies and cleans LLM output", () => {
+    assert.equal(needsVoiceRewrite("Done, everything looks good."), false);
+    assert.equal(needsVoiceRewrite("Updated engine.ts with a fix."), true);
+    assert.equal(needsVoiceRewrite("Triggered clip my6idnt6-72a08fb9 on 127.0.0.1:47821."), true);
+    assert.equal(needsVoiceRewrite("Set `mode: on` to speak locally."), true);
+
+    assert.equal(
+      resolveChatCompletionsUrl("http://127.0.0.1:8000"),
+      "http://127.0.0.1:8000/v1/chat/completions",
+    );
+    assert.equal(
+      resolveChatCompletionsUrl("http://127.0.0.1:8000/v1/"),
+      "http://127.0.0.1:8000/v1/chat/completions",
+    );
+    assert.equal(
+      resolveChatCompletionsUrl("http://127.0.0.1:8000/v1/chat/completions"),
+      "http://127.0.0.1:8000/v1/chat/completions",
+    );
+
+    assert.equal(
+      cleanLlmVoiceOutput('<think>let me summarize</think>\n"Here is the summary: The daemon is up and ready."'),
+      "The daemon is up and ready.",
+    );
+  });
+
+  it("calls OpenAI-compatible HTTP summarizer for technical replies and falls back on error", async () => {
+    const receivedBodies: Array<Record<string, unknown>> = [];
+    let statusCode = 200;
+    let replyContent = '<think>internal</think> "The audio routing is working and ready for your reply."';
+
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        try {
+          receivedBodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        } catch {
+          // ignore
+        }
+        res.writeHead(statusCode, { "Content-Type": "application/json" });
+        if (statusCode !== 200) {
+          res.end(JSON.stringify({ error: "boom" }));
+          return;
+        }
+        res.end(
+          JSON.stringify({
+            choices: [{ message: { role: "assistant", content: replyContent } }],
+          }),
+        );
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const { port } = server.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${port}/v1`;
+
+    try {
+      // Short reply with filename & clip ID should still be rewritten by HTTP LLM.
+      const rewritten = await condenseForSpeech(
+        "Updated `src/daemon/engine.ts` and tested clip `my6idnt6-72a08fb9`.",
+        { url: baseUrl, model: "qwen3-4b", maxDirectChars: 320, maxSpokenChars: 200 },
+      );
+      assert.equal(rewritten, "The audio routing is working and ready for your reply.");
+      assert.equal(receivedBodies.length, 1);
+      assert.equal(receivedBodies[0]?.model, "qwen3-4b");
+
+      // Plain short prose skips HTTP LLM completely.
+      const skipped = await condenseForSpeech("All set, tests passed.", {
+        url: baseUrl,
+        model: "qwen3-4b",
+        maxDirectChars: 320,
+      });
+      assert.equal(skipped, "All set, tests passed.");
+      assert.equal(receivedBodies.length, 1);
+
+      // HTTP failure falls back cleanly to deterministic condensation.
+      statusCode = 503;
+      const fallback = await condenseForSpeech("Updated `/Users/me/app/engine.ts` cleanly.", {
+        url: baseUrl,
+        model: "qwen3-4b",
+        maxDirectChars: 320,
+      });
+      assert.equal(fallback, "Updated engine.ts cleanly.");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
 

@@ -62,6 +62,13 @@ export function defaultConfig(dataDir = defaultDataDir()): RexVoiceConfig {
       maxDirectChars: 320,
       maxSpokenChars: 420,
       command: process.env.REX_VOICE_SUMMARIZE_CMD?.trim() || undefined,
+      url: process.env.REX_VOICE_SUMMARIZE_URL?.trim() || undefined,
+      model: process.env.REX_VOICE_SUMMARIZE_MODEL?.trim() || undefined,
+      apiKey: process.env.REX_VOICE_SUMMARIZE_API_KEY?.trim() || undefined,
+      prompt: process.env.REX_VOICE_SUMMARIZE_PROMPT?.trim() || undefined,
+      timeoutMs: process.env.REX_VOICE_SUMMARIZE_TIMEOUT_MS
+        ? Number(process.env.REX_VOICE_SUMMARIZE_TIMEOUT_MS)
+        : undefined,
     },
   };
 }

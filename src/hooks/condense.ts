@@ -3,7 +3,21 @@ import type { SummarizeConfig } from "../types.js";
 
 const DEFAULT_MAX_DIRECT_CHARS = 320;
 const DEFAULT_MAX_SPOKEN_CHARS = 420;
-const SUMMARIZER_TIMEOUT_MS = 4000;
+const DEFAULT_SUMMARIZER_TIMEOUT_MS = 8000;
+const MAX_LLM_INPUT_CHARS = 6000;
+
+export const DEFAULT_VOICE_MEMO_PROMPT = [
+  "Rewrite the coding assistant's message as a brief, natural spoken voice memo for text-to-speech.",
+  "Guidelines:",
+  "- 1 to 3 short, conversational sentences covering the main result and any question or decision needed from the user.",
+  "- Speak like a human teammate leaving a quick voice note: drop all IDs, hashes, filenames, paths, ports, PIDs, flags, config keys, and code identifiers. Refer to things casually in plain English.",
+  "- Plain spoken text only: no markdown, no bullets, no quotes, no preamble.",
+  "",
+  "Example input:",
+  "Updated `src/daemon/engine.ts` (`pid 84577`, `127.0.0.1:47821`) and ran test clip `my6idnt6-72a08fb9` with `forceSpeak: true` via [rex-voice-play](file:///Users/a/bin/rex-voice-play). Because `mode` is `auto`, Stop hooks archive as `unheard`. Want me to switch to `mode: on`?",
+  "Example output:",
+  "The audio test worked and played cleanly through your speakers. Automatic replies are still set to archive silently when you're away. Want me to switch it so replies play out loud locally?",
+].join("\n");
 
 export function extractSpokenBlock(rawText: string): string | undefined {
   const matches = Array.from(rawText.matchAll(/<spoken(?:\s[^>]*)?>([\s\S]*?)<\/spoken>/gi));
@@ -84,6 +98,75 @@ function isHeavilyCodeDense(rawText: string): boolean {
   if (fencedMatches.length === 0) return false;
   const codeChars = fencedMatches.reduce((sum, m) => sum + m[0].length, 0);
   return rawText.length > 0 && codeChars / rawText.length >= 0.35;
+}
+
+const TECHNICAL_ARTIFACT_PATTERNS: readonly RegExp[] = [
+  /`/, // inline code or fences
+  /\[[^\]]+\]\([^)]+\)/, // markdown links
+  /(?:^|\n)\s*(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|\|.*\|)/, // headings, lists, tables
+  /\*\*[^*]+\*\*/, // bold markdown
+  /\b(?:https?|file):\/\//i, // URLs
+  /(?:~\/|\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)/, // POSIX/tilde paths
+  /\b[\w-]+\.(?:ts|tsx|js|jsx|mjs|cjs|json|yaml|yml|toml|md|sh|py|swift|rs|go|lua|luau|cfg|conf|plist|wav|mp3|log|txt|env|sql|css|html)\b/i, // filenames with extensions
+  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i, // UUIDs
+  /\b[a-z0-9]{6,}-[0-9a-f]{6,}\b/i, // clip / run IDs (e.g. my6idnt6-72a08fb9)
+  /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,}\b/i, // hex hashes
+  /\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/, // IP / host:port
+  /\bpid[\s:=#]+\d+\b/i, // process IDs
+  /(?:^|\s)--[a-z0-9][a-z0-9-]*/i, // CLI flags
+  /\b[a-z][a-z0-9]*_[a-z0-9_]+\b/i, // snake_case / ENV_VAR identifiers
+];
+
+export function needsVoiceRewrite(
+  rawText: string,
+  maxDirectChars = DEFAULT_MAX_DIRECT_CHARS,
+): boolean {
+  const trimmed = rawText.trim();
+  if (!trimmed) return false;
+  if (trimmed.length > maxDirectChars) return true;
+  if (trimmed.includes("\n")) return true;
+  if (isHeavilyCodeDense(trimmed)) return true;
+  return TECHNICAL_ARTIFACT_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
+export function resolveChatCompletionsUrl(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, "");
+  if (/\/chat\/completions$/i.test(trimmed)) return trimmed;
+  if (/\/v1$/i.test(trimmed)) return `${trimmed}/chat/completions`;
+  return `${trimmed}/v1/chat/completions`;
+}
+
+export function cleanLlmVoiceOutput(raw: string): string {
+  const unwrapQuotes = (value: string): string => {
+    if (
+      value.length >= 2 &&
+      ((value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'")))
+    ) {
+      return value.slice(1, -1).trim();
+    }
+    return value;
+  };
+
+  let out = raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, " ")
+    .replace(/<think>[\s\S]*$/gi, " ")
+    .trim();
+
+  out = unwrapQuotes(out);
+  out = out.replace(
+    /^(?:here(?:'s| is) (?:the |a )?(?:short )?(?:spoken )?(?:voice memo|summary)[^:]*:\s*|(?:voice memo|summary):\s*)/i,
+    "",
+  );
+  out = unwrapQuotes(out);
+
+  out = out
+    .replace(/`+([^`]+)`+/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return out;
 }
 
 export function condenseForSpeechDeterministic(
@@ -192,7 +275,11 @@ export function condenseForSpeechDeterministic(
   return trimToSentenceBoundary(text, maxSpokenChars);
 }
 
-async function runExternalSummarizer(command: string, rawText: string): Promise<string | undefined> {
+async function runExternalSummarizer(
+  command: string,
+  rawText: string,
+  timeoutMs = DEFAULT_SUMMARIZER_TIMEOUT_MS,
+): Promise<string | undefined> {
   return new Promise((resolve) => {
     let settled = false;
     const finish = (value: string | undefined) => {
@@ -220,7 +307,7 @@ async function runExternalSummarizer(command: string, rawText: string): Promise<
         // Ignore kill error.
       }
       finish(undefined);
-    }, SUMMARIZER_TIMEOUT_MS);
+    }, timeoutMs);
     timer.unref();
 
     child.stdout.on("data", (chunk: Buffer) => {
@@ -249,6 +336,89 @@ async function runExternalSummarizer(command: string, rawText: string): Promise<
   });
 }
 
+function extractChatCompletionText(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== "object") return undefined;
+  const choices = (payload as { choices?: unknown }).choices;
+  if (!Array.isArray(choices) || choices.length === 0) return undefined;
+  const first = choices[0] as { message?: { content?: unknown }; text?: unknown };
+  const content = first?.message?.content ?? first?.text;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    const text = content
+      .map((part) => {
+        if (typeof part === "string") return part;
+        if (part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string") {
+          return (part as { text: string }).text;
+        }
+        return "";
+      })
+      .filter(Boolean)
+      .join(" ");
+    return text || undefined;
+  }
+  return undefined;
+}
+
+async function runHttpSummarizer(
+  config: Partial<SummarizeConfig>,
+  rawText: string,
+  timeoutMs = DEFAULT_SUMMARIZER_TIMEOUT_MS,
+): Promise<string | undefined> {
+  const url = config.url?.trim();
+  const model = config.model?.trim();
+  if (!url || !model) return undefined;
+
+  const endpoint = resolveChatCompletionsUrl(url);
+  const systemPrompt = config.prompt?.trim() || DEFAULT_VOICE_MEMO_PROMPT;
+  const boundedInput =
+    rawText.length > MAX_LLM_INPUT_CHARS
+      ? `${rawText.slice(0, MAX_LLM_INPUT_CHARS)}\n[truncated]`
+      : rawText;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref();
+
+  try {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (config.apiKey?.trim()) {
+      headers.Authorization = `Bearer ${config.apiKey.trim()}`;
+    }
+
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers,
+      signal: controller.signal,
+      body: JSON.stringify({
+        model,
+        temperature: 0.2,
+        max_tokens: 180,
+        chat_template_kwargs: { enable_thinking: false },
+        messages: [
+          { role: "system", content: systemPrompt },
+          {
+            role: "user",
+            content: `Rewrite this assistant reply as a short spoken voice memo:\n\n${boundedInput}`,
+          },
+        ],
+      }),
+    });
+
+    if (!res.ok) return undefined;
+    const data = (await res.json()) as unknown;
+    const content = extractChatCompletionText(data);
+    if (!content) return undefined;
+    const cleaned = cleanLlmVoiceOutput(content);
+    return cleaned.length > 0 ? cleaned : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function condenseForSpeech(
   rawText: string,
   config?: Partial<SummarizeConfig>,
@@ -262,14 +432,29 @@ export async function condenseForSpeech(
 
   const maxDirectChars = config?.maxDirectChars ?? DEFAULT_MAX_DIRECT_CHARS;
   const maxSpokenChars = config?.maxSpokenChars ?? DEFAULT_MAX_SPOKEN_CHARS;
+  const timeoutMs =
+    config?.timeoutMs && Number.isFinite(config.timeoutMs) && config.timeoutMs > 0
+      ? config.timeoutMs
+      : DEFAULT_SUMMARIZER_TIMEOUT_MS;
   const command = config?.command?.trim();
+  const httpUrl = config?.url?.trim();
+  const httpModel = config?.model?.trim();
 
-  if (command && (rawText.length > maxDirectChars || isHeavilyCodeDense(rawText))) {
-    const summarized = await runExternalSummarizer(command, rawText);
-    if (summarized) {
-      const normalized = summarized.replace(/\s+/g, " ").trim();
-      if (normalized.length > 0) {
-        return trimToSentenceBoundary(normalized, maxSpokenChars);
+  if (needsVoiceRewrite(rawText, maxDirectChars)) {
+    if (command) {
+      const summarized = await runExternalSummarizer(command, rawText, timeoutMs);
+      if (summarized) {
+        const cleaned = cleanLlmVoiceOutput(summarized);
+        if (cleaned.length > 0) {
+          return trimToSentenceBoundary(cleaned, maxSpokenChars);
+        }
+      }
+    }
+
+    if (httpUrl && httpModel) {
+      const summarized = await runHttpSummarizer(config ?? {}, rawText, timeoutMs);
+      if (summarized) {
+        return trimToSentenceBoundary(summarized, maxSpokenChars);
       }
     }
   }

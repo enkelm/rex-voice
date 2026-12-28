@@ -153,7 +153,8 @@ Settings load from `~/.config/rex-voice/config.json` (or `REX_VOICE_CONFIG`) wit
 - `REX_VOICE_IDLE_TIMEOUT_MS` (default `180000`)
 - `REX_VOICE_PORT` (default `47821`)
 - `REX_VOICE_NTFY_TOPIC`, `REX_VOICE_NTFY_SERVER`, `REX_VOICE_NTFY_TOKEN`
-- `REX_VOICE_SUMMARIZE_CMD` optional shell command for summarizing long or code-heavy replies
+- `REX_VOICE_SUMMARIZE_URL`, `REX_VOICE_SUMMARIZE_MODEL`, `REX_VOICE_SUMMARIZE_API_KEY`, `REX_VOICE_SUMMARIZE_TIMEOUT_MS` OpenAI-compatible LLM endpoint (e.g. `llama-swap` on `http://127.0.0.1:8000/v1`) to rewrite technical replies into clean spoken voice memos without reading out filenames, IDs, or code
+- `REX_VOICE_SUMMARIZE_CMD` optional shell command for summarizing replies (takes precedence over `REX_VOICE_SUMMARIZE_URL`)
 
 ## License
 

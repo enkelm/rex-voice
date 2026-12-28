@@ -126,6 +126,11 @@ export interface SummarizeConfig {
   maxDirectChars: number;
   maxSpokenChars: number;
   command?: string;
+  url?: string;
+  model?: string;
+  apiKey?: string;
+  prompt?: string;
+  timeoutMs?: number;
 }
 
 export interface RexVoiceConfig {
