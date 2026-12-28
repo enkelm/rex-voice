@@ -1,8 +1,17 @@
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { ClipStatus, SpeakRequest, VoiceMode } from "../types.js";
+import { basename } from "node:path";
+import { listAudioDevices } from "../audio/player.js";
+import type {
+  ClipStatus,
+  ConfigUpdatePatch,
+  DiscoveredModelInfo,
+  SpeakRequest,
+  VoiceMode,
+} from "../types.js";
 import type { VoiceDaemonEngine } from "./engine.js";
+import { POCKET_TTS_VOICES, renderVoiceWebUiHtml } from "./web-ui.js";
 
 export interface VoiceHttpServerOptions {
   host?: string;
@@ -91,330 +100,70 @@ function parseByteRange(
   return { start, end };
 }
 
-function renderMobileInboxHtml(): string {
-  return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#0d1117" />
-  <title>rex-voice · Voice Inbox</title>
-  <style>
-    :root {
-      --bg: #0d1117;
-      --panel: #161b22;
-      --border: #30363d;
-      --text: #e6edf3;
-      --muted: #8b949e;
-      --accent: #58a6ff;
-      --green: #3fb950;
-      --amber: #d29922;
-      --red: #f85149;
+function resolveModelsUrl(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, "");
+  if (/\/models$/i.test(trimmed)) return trimmed;
+  if (/\/chat\/completions$/i.test(trimmed)) {
+    return trimmed.replace(/\/chat\/completions$/i, "/models");
+  }
+  if (/\/v1$/i.test(trimmed)) return `${trimmed}/models`;
+  return `${trimmed}/v1/models`;
+}
+
+export async function discoverOpenAiModels(
+  baseUrl: string,
+  apiKey?: string,
+  timeoutMs = 2500,
+): Promise<{ ok: boolean; url: string; models: DiscoveredModelInfo[]; error?: string }> {
+  const url = resolveModelsUrl(baseUrl);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref();
+
+  try {
+    const headers: Record<string, string> = {};
+    if (apiKey?.trim()) headers.Authorization = `Bearer ${apiKey.trim()}`;
+    const res = await fetch(url, { method: "GET", headers, signal: controller.signal });
+    if (!res.ok) {
+      return { ok: false, url, models: [], error: `HTTP ${res.status}` };
     }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      background: var(--bg);
-      color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
-      padding: env(safe-area-inset-top, 12px) 14px calc(env(safe-area-inset-bottom, 16px) + 16px);
-      max-width: 720px;
-      margin-inline: auto;
-    }
-    header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 12px 0;
-      border-bottom: 1px solid var(--border);
-    }
-    h1 {
-      margin: 0;
-      font-size: 18px;
-      font-weight: 600;
-      letter-spacing: -0.01em;
-    }
-    .status-line {
-      font-size: 12px;
-      color: var(--muted);
-      margin-top: 3px;
-    }
-    .controls {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin: 12px 0 16px;
-    }
-    button {
-      background: var(--panel);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 8px 12px;
-      font-size: 13px;
-      font-weight: 500;
-      cursor: pointer;
-      -webkit-tap-highlight-color: transparent;
-    }
-    button:active { opacity: 0.75; }
-    button.primary {
-      border-color: var(--accent);
-      color: var(--accent);
-    }
-    button.active {
-      background: rgba(88, 166, 255, 0.16);
-      border-color: var(--accent);
-      color: var(--accent);
-    }
-    .list {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-    .card {
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 12px;
-    }
-    .card.unheard { border-color: var(--amber); }
-    .card.playing { border-color: var(--green); }
-    .meta {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      font-size: 12px;
-      color: var(--muted);
-      margin-bottom: 8px;
-    }
-    .badge {
-      display: inline-block;
-      padding: 2px 7px;
-      border-radius: 999px;
-      font-size: 11px;
-      font-weight: 600;
-      border: 1px solid var(--border);
-      color: var(--text);
-    }
-    .badge.unheard { color: var(--amber); border-color: var(--amber); }
-    .badge.playing { color: var(--green); border-color: var(--green); }
-    .badge.failed { color: var(--red); border-color: var(--red); }
-    .text {
-      font-size: 14px;
-      line-height: 1.45;
-      margin: 0 0 10px;
-      white-space: pre-wrap;
-    }
-    .actions {
-      display: flex;
-      gap: 8px;
-      align-items: center;
-    }
-    .empty {
-      text-align: center;
-      color: var(--muted);
-      padding: 36px 12px;
-      font-size: 14px;
-    }
-  </style>
-</head>
-<body>
-  <header>
-    <div>
-      <h1>rex-voice</h1>
-      <div class="status-line" id="statusLine">Loading…</div>
-    </div>
-    <button id="refreshBtn">Refresh</button>
-  </header>
+    const payload = (await res.json()) as { data?: unknown };
+    const list = Array.isArray(payload?.data) ? payload.data : [];
+    const models: DiscoveredModelInfo[] = [];
 
-  <div class="controls">
-    <button id="modeBtn">Mode: …</button>
-    <button id="muteBtn">Mute</button>
-    <button id="catchupBtn">Catchup</button>
-    <button id="stopBtn">Stop</button>
-  </div>
-
-  <main class="list" id="clipList">
-    <div class="empty">Loading clips…</div>
-  </main>
-
-  <audio id="player" preload="none"></audio>
-
-  <script>
-    const player = document.getElementById("player");
-    const statusLine = document.getElementById("statusLine");
-    const clipList = document.getElementById("clipList");
-    const modeBtn = document.getElementById("modeBtn");
-    const muteBtn = document.getElementById("muteBtn");
-    const catchupBtn = document.getElementById("catchupBtn");
-    const stopBtn = document.getElementById("stopBtn");
-    const refreshBtn = document.getElementById("refreshBtn");
-
-    let currentHealth = null;
-    let activeClipId = null;
-
-    function configureTransientAudioSession() {
-      try {
-        if ("audioSession" in navigator && navigator.audioSession) {
-          navigator.audioSession.type = "transient";
-        }
-      } catch (_) {}
-    }
-
-    function relativeTime(iso) {
-      const diff = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
-      if (diff < 60) return diff + "s ago";
-      if (diff < 3600) return Math.floor(diff / 60) + "m ago";
-      if (diff < 86400) return Math.floor(diff / 3600) + "h ago";
-      return Math.floor(diff / 86400) + "d ago";
-    }
-
-    async function playClipLocally(clipId) {
-      configureTransientAudioSession();
-      if (activeClipId === clipId && !player.paused) {
-        player.pause();
-        activeClipId = null;
-        renderClips(lastClips);
-        return;
-      }
-      activeClipId = clipId;
-      player.src = "/clips/" + encodeURIComponent(clipId) + "/audio";
-      try {
-        await player.play();
-      } catch (_) {
-        activeClipId = null;
-      }
-      renderClips(lastClips);
-    }
-
-    player.addEventListener("ended", () => {
-      activeClipId = null;
-      renderClips(lastClips);
-    });
-    player.addEventListener("pause", () => {
-      if (player.ended) return;
-      activeClipId = null;
-      renderClips(lastClips);
-    });
-
-    let lastClips = [];
-
-    function renderClips(clips) {
-      lastClips = clips;
-      if (!clips.length) {
-        clipList.innerHTML = '<div class="empty">No voice clips yet.</div>';
-        return;
-      }
-      clipList.innerHTML = "";
-      for (const clip of clips) {
-        const card = document.createElement("article");
-        card.className = "card " + (clip.status || "");
-
-        const meta = document.createElement("div");
-        meta.className = "meta";
-        const left = document.createElement("span");
-        const badge = document.createElement("span");
-        badge.className = "badge " + (clip.status || "");
-        badge.textContent = clip.agent + " · " + clip.status;
-        left.appendChild(badge);
-        const right = document.createElement("span");
-        const dur = clip.durationMs ? " · " + (clip.durationMs / 1000).toFixed(1) + "s" : "";
-        right.textContent = relativeTime(clip.createdAt) + dur;
-        meta.append(left, right);
-
-        const body = document.createElement("p");
-        body.className = "text";
-        body.textContent = clip.text;
-
-        const actions = document.createElement("div");
-        actions.className = "actions";
-
-        const playBtn = document.createElement("button");
-        const isPlayingHere = activeClipId === clip.id && !player.paused;
-        playBtn.className = isPlayingHere ? "active" : "primary";
-        playBtn.textContent = isPlayingHere ? "Pause" : "Play here";
-        playBtn.onclick = () => playClipLocally(clip.id);
-
-        const hostBtn = document.createElement("button");
-        hostBtn.textContent = "Replay on host";
-        hostBtn.onclick = async () => {
-          await fetch("/playback/replay", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ clipId: clip.id }),
-          });
-          await refresh();
-        };
-
-        actions.append(playBtn, hostBtn);
-        card.append(meta, body, actions);
-        clipList.appendChild(card);
-      }
-    }
-
-    async function refresh() {
-      try {
-        const [hRes, cRes] = await Promise.all([fetch("/health"), fetch("/clips?limit=50")]);
-        currentHealth = await hRes.json();
-        const data = await cRes.json();
-
-        const rex = currentHealth.rexSpeaker && currentHealth.rexSpeaker.streaming ? "Rex Speaker live" : "Local / away";
-        statusLine.textContent =
-          "Mode: " + currentHealth.mode +
-          (currentHealth.muted ? " (muted)" : "") +
-          " · " + rex +
-          " · Unheard: " + currentHealth.unheardCount;
-
-        modeBtn.textContent = "Mode: " + currentHealth.mode;
-        muteBtn.textContent = currentHealth.muted ? "Unmute" : "Mute";
-        muteBtn.className = currentHealth.muted ? "active" : "";
-
-        renderClips(data.clips || []);
-      } catch (err) {
-        statusLine.textContent = "Daemon offline";
-      }
-    }
-
-    modeBtn.onclick = async () => {
-      const order = ["auto", "on", "off"];
-      const next = order[(order.indexOf(currentHealth?.mode || "auto") + 1) % order.length];
-      await fetch("/playback/mode", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode: next }),
+    for (const entry of list) {
+      if (!entry || typeof entry !== "object") continue;
+      const item = entry as Record<string, unknown>;
+      const id = typeof item.id === "string" ? item.id.trim() : "";
+      if (!id) continue;
+      const meta = (item.meta as Record<string, unknown> | undefined)?.llamaswap as
+        | Record<string, unknown>
+        | undefined;
+      const aliases = Array.isArray(meta?.aliases)
+        ? meta.aliases.filter((a): a is string => typeof a === "string" && a.trim().length > 0)
+        : undefined;
+      const statusObj = item.status as Record<string, unknown> | undefined;
+      models.push({
+        id,
+        ...(typeof item.name === "string" && item.name.trim() ? { name: item.name.trim() } : {}),
+        ...(aliases && aliases.length > 0 ? { aliases } : {}),
+        ...(typeof item.owned_by === "string" ? { ownedBy: item.owned_by } : {}),
+        ...(typeof meta?.peerID === "string" ? { peer: meta.peerID } : {}),
+        ...(typeof statusObj?.value === "string" ? { status: statusObj.value } : {}),
       });
-      await refresh();
+    }
+
+    return { ok: true, url, models };
+  } catch (err) {
+    return {
+      ok: false,
+      url,
+      models: [],
+      error: err instanceof Error ? err.message : "Failed to fetch models",
     };
-
-    muteBtn.onclick = async () => {
-      const endpoint = currentHealth?.muted ? "/playback/unmute" : "/playback/mute";
-      await fetch(endpoint, { method: "POST" });
-      await refresh();
-    };
-
-    catchupBtn.onclick = async () => {
-      await fetch("/playback/catchup", { method: "POST" });
-      await refresh();
-    };
-
-    stopBtn.onclick = async () => {
-      player.pause();
-      activeClipId = null;
-      await fetch("/playback/stop", { method: "POST" });
-      await refresh();
-    };
-
-    refreshBtn.onclick = () => refresh();
-    document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) refresh();
-    });
-
-    refresh();
-  </script>
-</body>
-</html>`;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export class VoiceHttpServer {
@@ -487,7 +236,7 @@ export class VoiceHttpServer {
       const pathname = url.pathname;
 
       if (method === "GET" && pathname === "/") {
-        const html = renderMobileInboxHtml();
+        const html = renderVoiceWebUiHtml();
         res.writeHead(200, {
           "Content-Type": "text/html; charset=utf-8",
           "Content-Length": Buffer.byteLength(html),
@@ -499,6 +248,49 @@ export class VoiceHttpServer {
       if (method === "GET" && pathname === "/health") {
         const health = await this.engine.health();
         sendJson(res, 200, { ...health, port: this.boundPort });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/config") {
+        sendJson(res, 200, {
+          ok: true,
+          config: this.engine.config,
+          configPath: this.engine.configPath,
+          pocketVoices: POCKET_TTS_VOICES,
+        });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/config") {
+        let body: Record<string, unknown>;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          sendJson(res, 400, { error: err instanceof Error ? err.message : "Invalid JSON" });
+          return;
+        }
+        const updated = this.engine.updateConfig(body as ConfigUpdatePatch);
+        const health = await this.engine.health();
+        sendJson(res, 200, { ok: true, config: updated, health: { ...health, port: this.boundPort } });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/devices") {
+        const devices = await listAudioDevices(this.engine.config.audio.nativePlayerBin);
+        sendJson(res, 200, { ok: true, devices });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/models") {
+        const requestedUrl =
+          url.searchParams.get("url")?.trim() ||
+          this.engine.config.summarize.url?.trim() ||
+          "http://127.0.0.1:8000/v1";
+        const result = await discoverOpenAiModels(
+          requestedUrl,
+          this.engine.config.summarize.apiKey,
+        );
+        sendJson(res, 200, result);
         return;
       }
 
@@ -553,8 +345,32 @@ export class VoiceHttpServer {
             : undefined;
         const agent = url.searchParams.get("agent") || undefined;
         const sessionId = url.searchParams.get("sessionId") || undefined;
+        const host = url.searchParams.get("host")?.trim().toLowerCase() || undefined;
+        const project = url.searchParams.get("project")?.trim().toLowerCase() || undefined;
+        const query = url.searchParams.get("q")?.trim().toLowerCase() || undefined;
 
-        const clips = this.engine.store.list({ limit, status, agent, sessionId });
+        let clips = this.engine.store.list({ status, agent, sessionId });
+        if (host) {
+          clips = clips.filter((c) => c.host.toLowerCase().replace(/\.local$/, "") === host.replace(/\.local$/, ""));
+        }
+        if (project) {
+          clips = clips.filter((c) => {
+            const name = c.cwd ? basename(c.cwd.replace(/[\\/]+$/, "")).toLowerCase() : "";
+            return name === project;
+          });
+        }
+        if (query) {
+          clips = clips.filter((c) =>
+            [c.text, c.rawText, c.agent, c.host, c.cwd, c.voice, c.sink]
+              .filter(Boolean)
+              .join(" ")
+              .toLowerCase()
+              .includes(query),
+          );
+        }
+        if (limit !== undefined && limit >= 0) {
+          clips = clips.slice(0, limit);
+        }
         sendJson(res, 200, { clips });
         return;
       }
@@ -628,12 +444,17 @@ export class VoiceHttpServer {
           sendJson(res, 400, { error: err instanceof Error ? err.message : "Invalid JSON" });
           return;
         }
+        const blockId = typeof body.blockId === "string" ? body.blockId : undefined;
+        if (body.clearPane === true && blockId) {
+          const result = this.engine.clearPaneMode(blockId);
+          sendJson(res, 200, { ok: true, ...result });
+          return;
+        }
         const mode = body.mode;
         if (typeof mode !== "string" || !VALID_MODES.has(mode as VoiceMode)) {
           sendJson(res, 400, { error: "Invalid mode; expected 'off', 'on', or 'auto'" });
           return;
         }
-        const blockId = typeof body.blockId === "string" ? body.blockId : undefined;
         const result = this.engine.setMode(mode as VoiceMode, blockId);
         sendJson(res, 200, { ok: true, ...result });
         return;

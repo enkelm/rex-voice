@@ -21,6 +21,8 @@ mkdir -p "${OUT_DIR}"
 swiftc -O \
   -framework AVFoundation \
   -framework CoreAudio \
+  -framework CoreGraphics \
+  -framework IOKit \
   "${SRC_FILE}" \
   -o "${OUT_BIN}"
 chmod +x "${OUT_BIN}"

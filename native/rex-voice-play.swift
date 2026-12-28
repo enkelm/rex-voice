@@ -1,12 +1,24 @@
 import AVFoundation
 import CoreAudio
+import CoreGraphics
 import Dispatch
 import Foundation
+import IOKit
 
 struct AudioDeviceInfo: Codable {
     let id: UInt32
     let name: String
     let isDefault: Bool
+}
+
+struct DesktopPresenceInfo: Codable {
+    let screenLocked: Bool
+    let onConsole: Bool
+    let lidClosed: Bool
+    let onlineDisplays: Int
+    let externalDisplays: Int
+    let anyDisplayAwake: Bool
+    let idleSeconds: Int?
 }
 
 func getDefaultOutputDeviceID() -> AudioDeviceID {
@@ -131,12 +143,107 @@ func writeStderr(_ message: String) {
     }
 }
 
+func queryDesktopPresence() -> DesktopPresenceInfo {
+    var screenLocked = false
+    var onConsole = false
+    if let sessionDict = CGSessionCopyCurrentDictionary() as? [String: Any] {
+        if let locked = sessionDict["CGSSessionScreenIsLocked"] as? Bool {
+            screenLocked = locked
+        } else if let lockedNum = sessionDict["CGSSessionScreenIsLocked"] as? NSNumber {
+            screenLocked = lockedNum.boolValue
+        }
+        let consoleFlag = (sessionDict["kCGSSessionOnConsoleKey"] as? Bool)
+            ?? (sessionDict["kCGSSessionOnConsoleKey"] as? NSNumber)?.boolValue
+            ?? false
+        let loginDone = (sessionDict["kCGSessionLoginDoneKey"] as? Bool)
+            ?? (sessionDict["kCGSessionLoginDoneKey"] as? NSNumber)?.boolValue
+            ?? true
+        onConsole = consoleFlag && loginDone
+    }
+
+    var lidClosed = false
+    let rootDomain = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+    if rootDomain != 0 {
+        defer { IOObjectRelease(rootDomain) }
+        if let prop = IORegistryEntryCreateCFProperty(
+            rootDomain,
+            "AppleClamshellState" as CFString,
+            kCFAllocatorDefault,
+            0
+        )?.takeRetainedValue() {
+            if let b = prop as? Bool {
+                lidClosed = b
+            } else if let n = prop as? NSNumber {
+                lidClosed = n.boolValue
+            }
+        }
+    }
+
+    var idleSeconds: Int? = nil
+    let hidService = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOHIDSystem"))
+    if hidService != 0 {
+        defer { IOObjectRelease(hidService) }
+        if let prop = IORegistryEntryCreateCFProperty(
+            hidService,
+            "HIDIdleTime" as CFString,
+            kCFAllocatorDefault,
+            0
+        )?.takeRetainedValue() {
+            if let n = prop as? NSNumber {
+                let ns = n.int64Value
+                if ns >= 0 {
+                    idleSeconds = Int(ns / 1_000_000_000)
+                }
+            }
+        }
+    }
+
+    let placeholderVendor: UInt32 = 0x756E6B6E
+    let placeholderModel: UInt32 = 0x76697274
+    var displayCount: UInt32 = 0
+    var displays = [CGDirectDisplayID](repeating: 0, count: 32)
+    let displayErr = CGGetOnlineDisplayList(32, &displays, &displayCount)
+
+    var onlineDisplays = 0
+    var externalDisplays = 0
+    var anyDisplayAwake = false
+
+    if displayErr == .success {
+        for i in 0..<Int(displayCount) {
+            let did = displays[i]
+            let vendor = CGDisplayVendorNumber(did)
+            let model = CGDisplayModelNumber(did)
+            let isPlaceholder = (vendor == placeholderVendor && model == placeholderModel)
+            if !isPlaceholder {
+                onlineDisplays += 1
+                if CGDisplayIsAsleep(did) == 0 {
+                    anyDisplayAwake = true
+                }
+                if CGDisplayIsBuiltin(did) == 0 {
+                    externalDisplays += 1
+                }
+            }
+        }
+    }
+
+    return DesktopPresenceInfo(
+        screenLocked: screenLocked,
+        onConsole: onConsole,
+        lidClosed: lidClosed,
+        onlineDisplays: onlineDisplays,
+        externalDisplays: externalDisplays,
+        anyDisplayAwake: anyDisplayAwake,
+        idleSeconds: idleSeconds
+    )
+}
+
 func printUsage() {
-    writeStderr("Usage: rex-voice-play --list-devices | [--device <name-or-id>] <audio-file>")
+    writeStderr("Usage: rex-voice-play --list-devices | --presence | [--device <name-or-id>] <audio-file>")
 }
 
 struct ParsedArgs {
     var listDevices = false
+    var presence = false
     var device: String?
     var filePath: String?
 }
@@ -149,6 +256,8 @@ func parseArgs(_ args: [String]) -> ParsedArgs? {
         switch arg {
         case "--list-devices":
             parsed.listDevices = true
+        case "--presence":
+            parsed.presence = true
         case "--device":
             i += 1
             guard i < args.count else {
@@ -285,6 +394,22 @@ if parsed.listDevices {
         exit(0)
     } catch {
         writeStderr("Failed to encode devices: \(error.localizedDescription)")
+        exit(1)
+    }
+}
+
+if parsed.presence {
+    let info = queryDesktopPresence()
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    do {
+        let data = try encoder.encode(info)
+        if let json = String(data: data, encoding: .utf8) {
+            print(json)
+        }
+        exit(0)
+    } catch {
+        writeStderr("Failed to encode presence: \(error.localizedDescription)")
         exit(1)
     }
 }

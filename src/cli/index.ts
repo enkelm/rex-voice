@@ -64,15 +64,18 @@ function positionalArgs(args: string[], flagsWithValues: Set<string>): string[] 
 }
 
 async function runDaemonForeground(): Promise<void> {
-  const config = loadConfig();
+  const configPath = defaultConfigPath();
+  const config = loadConfig(configPath);
   const store = new ClipStore(config.dataDir);
   const adapters = createRuntimeAdapters(config);
   const engine = new VoiceDaemonEngine({
     config,
+    configPath,
     store,
     tts: adapters.tts,
     player: adapters.player,
     rexProbe: adapters.rexProbe,
+    presenceProbe: adapters.presenceProbe,
     notifier: adapters.notifier,
   });
 

@@ -123,7 +123,10 @@ Wire `rex-voice hook <agent>-stop` into your harness `Stop` hooks. The command a
 
 ### Rex floater
 
-Copy `integrations/rex-floater/init.lua` into `~/.config/rex/floaters/voice/init.lua` to toggle the Voice Inbox floater inside Rex (`ctrl+shift+v` by default). Inside the inbox: `j`/`k` move, `Enter` replays, `r` replays latest, `s` stops, `m` mutes, `o` cycles mode, `c` catches up unheard clips, `g` focuses the originating Rex pane, and `q` closes.
+Copy `integrations/rex-floater/init.lua` into `~/.config/rex/floaters/voice/init.lua` to toggle the Voice Inbox & Settings floater inside Rex (`ctrl+shift+v` by default). Inside the inbox:
+- `1`/`2` or `Tab` switches between **Inbox** and **Settings** (live mode, desktop presence, CoreAudio output device, TTS engine/voices, and live `llama-swap` summarizer model picker)
+- `h`/`p`/`a`/`u`/`t`/`/` filters by host, project, agent/CLI, unheard status, **Timeline vs Threads** view, and live search (`x` resets filters)
+- `j`/`k` move, `Enter` replays (or opens a thread), `v` toggles spoken memo vs original text, `r` replays latest, `s` stops, `m` mutes, `o` cycles global mode, `P` cycles pane mode, `c` catches up unheard clips, `g` focuses the originating Rex pane, and `q` closes.
 
 ### Pi Roam plugin
 

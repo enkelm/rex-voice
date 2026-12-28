@@ -57,6 +57,8 @@ export function defaultConfig(dataDir = defaultDataDir()): RexVoiceConfig {
       catchupOnRexReconnect: false,
       announceSource: "on-change",
       maxClips: 500,
+      desktopPresenceInAuto: process.env.REX_VOICE_DESKTOP_PRESENCE !== "0",
+      desktopIdleThresholdSec: Number(process.env.REX_VOICE_DESKTOP_IDLE_SEC || 300),
     },
     summarize: {
       maxDirectChars: 320,

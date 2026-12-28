@@ -17,6 +17,17 @@ export {
   type CommandRunner,
   type RexProbeOptions,
 } from "./audio/rex-probe.js";
+export {
+  DesktopPresenceProbe,
+  UNSUPPORTED_PRESENCE,
+  evaluateDesktopPresence,
+  parseConsoleUsersPresence,
+  parseHidIdleSeconds,
+  parseNativePresenceJson,
+  type DesktopPresenceProbeOptions,
+  type PresenceCommandRunner,
+  type RawDesktopSignals,
+} from "./audio/presence.js";
 export { NtfyNotifier, formatNtfyTitle, type NtfyNotifierOptions } from "./notify/ntfy.js";
 export { SayTtsAdapter } from "./tts/say.js";
 export { HttpTtsAdapter } from "./tts/http.js";

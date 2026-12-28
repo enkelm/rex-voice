@@ -1,12 +1,18 @@
 import { randomBytes } from "node:crypto";
 import { hostname as osHostname } from "node:os";
 import { basename } from "node:path";
+import { UNSUPPORTED_PRESENCE } from "../audio/presence.js";
+import { saveConfig } from "../config.js";
 import type { ClipStore } from "../store/clip-store.js";
 import type {
+  ActiveRouteTarget,
   AudioPlayerAdapter,
   AudioSink,
   ClipRecord,
+  ConfigUpdatePatch,
   DaemonHealth,
+  DesktopPresenceAdapter,
+  DesktopPresenceStatus,
   NotifierAdapter,
   RexProbeAdapter,
   RexSpeakerStatus,
@@ -20,10 +26,12 @@ import type {
 
 export interface VoiceDaemonEngineDeps {
   config: RexVoiceConfig;
+  configPath?: string;
   store: ClipStore;
   tts: TtsAdapter;
   player: AudioPlayerAdapter;
   rexProbe: RexProbeAdapter;
+  presenceProbe?: DesktopPresenceAdapter;
   notifier: NotifierAdapter;
   reconnectPollIntervalMs?: number;
   hostname?: string;
@@ -47,11 +55,13 @@ const OFFLINE_REX_STATUS: RexSpeakerStatus = {
 
 export class VoiceDaemonEngine {
   readonly config: RexVoiceConfig;
+  readonly configPath?: string;
   readonly store: ClipStore;
 
   private readonly tts: TtsAdapter;
   private readonly player: AudioPlayerAdapter;
   private readonly rexProbe: RexProbeAdapter;
+  private readonly presenceProbe?: DesktopPresenceAdapter;
   private readonly notifier: NotifierAdapter;
   private readonly hostLabel: string;
   private readonly startedAt = Date.now();
@@ -75,10 +85,12 @@ export class VoiceDaemonEngine {
 
   constructor(deps: VoiceDaemonEngineDeps) {
     this.config = deps.config;
+    this.configPath = deps.configPath;
     this.store = deps.store;
     this.tts = deps.tts;
     this.player = deps.player;
     this.rexProbe = deps.rexProbe;
+    this.presenceProbe = deps.presenceProbe;
     this.notifier = deps.notifier;
     this.hostLabel = deps.hostname ?? osHostname();
     this.mode = deps.config.mode;
@@ -112,6 +124,32 @@ export class VoiceDaemonEngine {
     } catch {
       return { ...OFFLINE_REX_STATUS };
     }
+  }
+
+  private async safeGetDesktopPresence(): Promise<DesktopPresenceStatus> {
+    if (!this.presenceProbe) {
+      return { ...UNSUPPORTED_PRESENCE };
+    }
+    try {
+      return await this.presenceProbe.getStatus(this.config.audio.desktopIdleThresholdSec);
+    } catch {
+      return { ...UNSUPPORTED_PRESENCE };
+    }
+  }
+
+  private isDesktopActiveForAuto(desktop: DesktopPresenceStatus): boolean {
+    return this.config.audio.desktopPresenceInAuto !== false && desktop.available && desktop.active;
+  }
+
+  private computeActiveRoute(
+    rexSpeaker: RexSpeakerStatus,
+    desktop: DesktopPresenceStatus,
+  ): ActiveRouteTarget {
+    if (this.muted || this.mode === "off") return "silent";
+    if (rexSpeaker.streaming) return "rex-speaker";
+    if (this.mode === "on") return "local";
+    if (this.isDesktopActiveForAuto(desktop)) return "local";
+    return this.notifier.isConfigured() ? "ntfy" : "silent";
   }
 
   private buildSkippedClip(req: SpeakRequest, source: SpeakSource): ClipRecord {
@@ -190,9 +228,13 @@ export class VoiceDaemonEngine {
         };
       }
       if (effectiveMode === "auto" && !req.forceSpeak) {
-        const rexStatus = await this.safeGetSpeakerStatus();
+        const [rexStatus, desktop] = await Promise.all([
+          this.safeGetSpeakerStatus(),
+          this.safeGetDesktopPresence(),
+        ]);
         this.lastRexStreaming = rexStatus.streaming;
-        if (!rexStatus.streaming && !this.notifier.isConfigured()) {
+        const desktopLocal = this.isDesktopActiveForAuto(desktop);
+        if (!rexStatus.streaming && !desktopLocal && !this.notifier.isConfigured()) {
           return {
             clip: this.buildSkippedClip(req, source),
             audioUrl: "",
@@ -308,7 +350,10 @@ export class VoiceDaemonEngine {
         const clip = this.store.get(item.clipId);
         if (!clip || !clip.audioPath) continue;
 
-        const rexStatus = await this.safeGetSpeakerStatus();
+        const [rexStatus, desktop] = await Promise.all([
+          this.safeGetSpeakerStatus(),
+          this.safeGetDesktopPresence(),
+        ]);
         this.lastRexStreaming = rexStatus.streaming;
         const effectiveMode = this.resolveEffectiveMode(clip.blockId);
 
@@ -324,6 +369,7 @@ export class VoiceDaemonEngine {
 
         if (
           effectiveMode === "on" ||
+          (effectiveMode === "auto" && this.isDesktopActiveForAuto(desktop)) ||
           item.source === "cli" ||
           item.forceSpeak ||
           item.replay
@@ -472,8 +518,152 @@ export class VoiceDaemonEngine {
       this.paneModes[blockId] = mode;
     } else {
       this.mode = mode;
+      this.config.mode = mode;
     }
     return { mode: this.mode, paneModes: { ...this.paneModes } };
+  }
+
+  clearPaneMode(blockId: string): { mode: VoiceMode; paneModes: Record<string, VoiceMode> } {
+    delete this.paneModes[blockId];
+    return { mode: this.mode, paneModes: { ...this.paneModes } };
+  }
+
+  updateConfig(patch: ConfigUpdatePatch, opts: { persist?: boolean } = {}): RexVoiceConfig {
+    if (patch.mode === "off" || patch.mode === "on" || patch.mode === "auto") {
+      this.mode = patch.mode;
+      this.config.mode = patch.mode;
+    }
+
+    if (patch.audio && typeof patch.audio === "object") {
+      const a = patch.audio;
+      if (typeof a.catchupOnRexReconnect === "boolean") {
+        this.config.audio.catchupOnRexReconnect = a.catchupOnRexReconnect;
+      }
+      if (a.announceSource === "on-change" || a.announceSource === "always" || a.announceSource === "never") {
+        this.config.audio.announceSource = a.announceSource;
+      }
+      if (typeof a.maxClips === "number" && Number.isFinite(a.maxClips) && a.maxClips >= 10) {
+        this.config.audio.maxClips = Math.floor(a.maxClips);
+      }
+      if ("preferDevice" in a) {
+        const dev = typeof a.preferDevice === "string" ? a.preferDevice.trim() : "";
+        this.config.audio.preferDevice = dev || undefined;
+      }
+      if (typeof a.desktopPresenceInAuto === "boolean") {
+        this.config.audio.desktopPresenceInAuto = a.desktopPresenceInAuto;
+      }
+      if (
+        typeof a.desktopIdleThresholdSec === "number" &&
+        Number.isFinite(a.desktopIdleThresholdSec) &&
+        a.desktopIdleThresholdSec >= 10
+      ) {
+        this.config.audio.desktopIdleThresholdSec = Math.floor(a.desktopIdleThresholdSec);
+      }
+    }
+
+    if (patch.tts && typeof patch.tts === "object") {
+      const t = patch.tts;
+      if (
+        t.backend === "auto" ||
+        t.backend === "pocket-tts" ||
+        t.backend === "kokoro" ||
+        t.backend === "say" ||
+        t.backend === "http"
+      ) {
+        this.config.tts.backend = t.backend;
+      }
+      if (typeof t.idleTimeoutMs === "number" && Number.isFinite(t.idleTimeoutMs) && t.idleTimeoutMs >= 0) {
+        this.config.tts.idleTimeoutMs = Math.floor(t.idleTimeoutMs);
+      }
+      if ("defaultVoice" in t) {
+        const v = typeof t.defaultVoice === "string" ? t.defaultVoice.trim() : "";
+        this.config.tts.defaultVoice = v || undefined;
+      }
+      if (t.agentVoices && typeof t.agentVoices === "object") {
+        for (const [agent, voice] of Object.entries(t.agentVoices)) {
+          if (typeof voice === "string" && voice.trim()) {
+            this.config.tts.agentVoices[agent] = voice.trim();
+          }
+        }
+      }
+      if ("httpUrl" in t) {
+        const u = typeof t.httpUrl === "string" ? t.httpUrl.trim() : "";
+        this.config.tts.httpUrl = u || undefined;
+      }
+      if ("httpModel" in t) {
+        const m = typeof t.httpModel === "string" ? t.httpModel.trim() : "";
+        this.config.tts.httpModel = m || undefined;
+      }
+      if ("sayVoice" in t) {
+        const sv = typeof t.sayVoice === "string" ? t.sayVoice.trim() : "";
+        this.config.tts.sayVoice = sv || undefined;
+      }
+    }
+
+    if (patch.summarize && typeof patch.summarize === "object") {
+      const s = patch.summarize;
+      if ("url" in s) {
+        const u = typeof s.url === "string" ? s.url.trim() : "";
+        this.config.summarize.url = u || undefined;
+      }
+      if ("model" in s) {
+        const m = typeof s.model === "string" ? s.model.trim() : "";
+        this.config.summarize.model = m || undefined;
+      }
+      if ("apiKey" in s) {
+        const k = typeof s.apiKey === "string" ? s.apiKey.trim() : "";
+        this.config.summarize.apiKey = k || undefined;
+      }
+      if ("prompt" in s) {
+        const p = typeof s.prompt === "string" ? s.prompt.trim() : "";
+        this.config.summarize.prompt = p || undefined;
+      }
+      if ("command" in s) {
+        const c = typeof s.command === "string" ? s.command.trim() : "";
+        this.config.summarize.command = c || undefined;
+      }
+      if ("timeoutMs" in s) {
+        this.config.summarize.timeoutMs =
+          typeof s.timeoutMs === "number" && Number.isFinite(s.timeoutMs) && s.timeoutMs > 0
+            ? Math.floor(s.timeoutMs)
+            : undefined;
+      }
+      if (typeof s.maxDirectChars === "number" && Number.isFinite(s.maxDirectChars) && s.maxDirectChars > 0) {
+        this.config.summarize.maxDirectChars = Math.floor(s.maxDirectChars);
+      }
+      if (typeof s.maxSpokenChars === "number" && Number.isFinite(s.maxSpokenChars) && s.maxSpokenChars > 0) {
+        this.config.summarize.maxSpokenChars = Math.floor(s.maxSpokenChars);
+      }
+    }
+
+    if (patch.ntfy && typeof patch.ntfy === "object") {
+      const n = patch.ntfy;
+      if (typeof n.enabled === "boolean") {
+        this.config.ntfy.enabled = n.enabled;
+      }
+      if (typeof n.serverUrl === "string" && n.serverUrl.trim()) {
+        this.config.ntfy.serverUrl = n.serverUrl.trim();
+      }
+      if ("topic" in n) {
+        const topic = typeof n.topic === "string" ? n.topic.trim() : "";
+        this.config.ntfy.topic = topic || undefined;
+      }
+      if (
+        n.priority === "min" ||
+        n.priority === "low" ||
+        n.priority === "default" ||
+        n.priority === "high" ||
+        n.priority === "urgent"
+      ) {
+        this.config.ntfy.priority = n.priority;
+      }
+    }
+
+    if (opts.persist !== false && this.configPath) {
+      saveConfig(this.config, this.configPath);
+    }
+
+    return this.config;
   }
 
   async catchup(opts: { forceSpeak?: boolean } = {}): Promise<{ queued: number; clipIds: string[] }> {
@@ -503,7 +693,10 @@ export class VoiceDaemonEngine {
   }
 
   async health(): Promise<DaemonHealth> {
-    const rexSpeaker = await this.safeGetSpeakerStatus();
+    const [rexSpeaker, desktopPresence] = await Promise.all([
+      this.safeGetSpeakerStatus(),
+      this.safeGetDesktopPresence(),
+    ]);
     const unheardCount = this.store.list({ status: "unheard" }).length;
     return {
       ok: !this.isShutdown,
@@ -517,6 +710,8 @@ export class VoiceDaemonEngine {
       playingClipId: this.playingClipId,
       tts: this.tts.status(),
       rexSpeaker,
+      desktopPresence,
+      activeRoute: this.computeActiveRoute(rexSpeaker, desktopPresence),
       dataDir: this.config.dataDir,
       port: this.config.port,
     };

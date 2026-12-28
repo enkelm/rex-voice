@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
@@ -9,6 +11,8 @@ import type {
   AudioPlayerAdapter,
   AudioPlayOptions,
   ClipRecord,
+  DesktopPresenceAdapter,
+  DesktopPresenceStatus,
   NotifierAdapter,
   NotifyOptions,
   NotifyResult,
@@ -126,6 +130,21 @@ class FakeRexProbe implements RexProbeAdapter {
   buildSessionDeepLink(sessionId?: string, blockId?: string): string | undefined {
     if (!this.deepLinkEnabled || !sessionId) return undefined;
     return `rex://session/${sessionId}${blockId ? `?block=${blockId}` : ""}`;
+  }
+}
+
+class FakePresenceProbe implements DesktopPresenceAdapter {
+  status: DesktopPresenceStatus = {
+    available: true,
+    active: true,
+    screenLocked: false,
+    onConsole: true,
+    idleSeconds: 5,
+    reason: "active",
+  };
+
+  async getStatus(): Promise<DesktopPresenceStatus> {
+    return { ...this.status };
   }
 }
 
@@ -415,6 +434,84 @@ describe("VoiceDaemonEngine", () => {
       await h.cleanup();
     }
   });
+
+  it("routes Auto mode using macOS desktop presence (Rex Speaker > active desktop > ntfy)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rex-voice-presence-test-"));
+    const configPath = join(dir, "config.json");
+    const config = defaultConfig(dir);
+    config.port = 0;
+    config.mode = "auto";
+    config.audio.desktopPresenceInAuto = true;
+
+    const store = new ClipStore(dir);
+    const tts = new FakeTts();
+    const player = new FakePlayer();
+    const rexProbe = new FakeRexProbe();
+    const presenceProbe = new FakePresenceProbe();
+    const notifier = new FakeNotifier();
+
+    const engine = new VoiceDaemonEngine({
+      config,
+      configPath,
+      store,
+      tts,
+      player,
+      rexProbe,
+      presenceProbe,
+      notifier,
+    });
+
+    try {
+      // 1. Active desktop, Rex Speaker idle -> plays locally on Mac
+      const localRes = await engine.speak({ text: "At desk", source: "hook", agent: "agy" });
+      await engine.waitForIdle();
+      assert.equal(localRes.skipped, undefined);
+      assert.equal(store.get(localRes.clip.id)?.sink, "local");
+      assert.equal((await engine.health()).activeRoute, "local");
+
+      // 2. Rex Speaker live beats active desktop -> plays on Rex Speaker
+      rexProbe.status.streaming = true;
+      const mobileRes = await engine.speak({ text: "On iPhone", source: "hook", agent: "agy" });
+      await engine.waitForIdle();
+      assert.equal(store.get(mobileRes.clip.id)?.sink, "rex-speaker");
+      assert.equal((await engine.health()).activeRoute, "rex-speaker");
+
+      // 3. Rex Speaker idle + Mac locked -> unheard + ntfy
+      rexProbe.status.streaming = false;
+      presenceProbe.status = {
+        available: true,
+        active: false,
+        screenLocked: true,
+        onConsole: true,
+        idleSeconds: 2,
+        reason: "screen-locked",
+      };
+      const awayRes = await engine.speak({ text: "Walked away", source: "hook", agent: "agy" });
+      await engine.waitForIdle();
+      assert.equal(store.get(awayRes.clip.id)?.status, "unheard");
+      assert.equal(notifier.notifications.length, 1);
+      assert.equal((await engine.health()).activeRoute, "ntfy");
+
+      // 4. Live config update persists to disk & takes effect immediately
+      engine.updateConfig({
+        mode: "on",
+        tts: { agentVoices: { agy: "marius" } },
+        summarize: { url: "http://127.0.0.1:8000/v1", model: "qwen3-4b" },
+      });
+      assert.equal((await engine.health()).mode, "on");
+      const persisted = JSON.parse(readFileSync(configPath, "utf8")) as {
+        mode: string;
+        tts: { agentVoices: Record<string, string> };
+        summarize: { model: string };
+      };
+      assert.equal(persisted.mode, "on");
+      assert.equal(persisted.tts.agentVoices.agy, "marius");
+      assert.equal(persisted.summarize.model, "qwen3-4b");
+    } finally {
+      await engine.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("VoiceHttpServer", () => {
@@ -504,6 +601,57 @@ describe("VoiceHttpServer", () => {
       assert.equal(health.ok, true);
       assert.equal(health.mode, "auto");
       assert.equal(health.port, server.port);
+
+      // GET /config & POST /config
+      const cfgRes = await fetch(`${server.baseUrl}/config`);
+      const cfgData = (await cfgRes.json()) as { ok: boolean; config: { mode: string }; pocketVoices: string[] };
+      assert.equal(cfgData.ok, true);
+      assert.ok(cfgData.pocketVoices.includes("cosette"));
+
+      const patchRes = await fetch(`${server.baseUrl}/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "on",
+          summarize: { url: "http://127.0.0.1:8000/v1", model: "qwen3-4b" },
+        }),
+      });
+      const patched = (await patchRes.json()) as { ok: boolean; config: { mode: string; summarize: { model: string } } };
+      assert.equal(patched.ok, true);
+      assert.equal(patched.config.mode, "on");
+      assert.equal(patched.config.summarize.model, "qwen3-4b");
+
+      // GET /models discovers models from an OpenAI-compatible server
+      const mockLlm = createServer((_req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            data: [
+              {
+                id: "unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M",
+                name: "Qwen3 4B Instruct",
+                meta: { llamaswap: { aliases: ["qwen3-4b"] } },
+              },
+            ],
+          }),
+        );
+      });
+      await new Promise<void>((resolve) => mockLlm.listen(0, "127.0.0.1", () => resolve()));
+      const llmPort = (mockLlm.address() as AddressInfo).port;
+      try {
+        const modelsRes = await fetch(
+          `${server.baseUrl}/models?url=${encodeURIComponent(`http://127.0.0.1:${llmPort}/v1`)}`,
+        );
+        const modelsData = (await modelsRes.json()) as {
+          ok: boolean;
+          models: Array<{ id: string; aliases?: string[] }>;
+        };
+        assert.equal(modelsData.ok, true);
+        assert.equal(modelsData.models.length, 1);
+        assert.deepEqual(modelsData.models[0]?.aliases, ["qwen3-4b"]);
+      } finally {
+        await new Promise<void>((resolve) => mockLlm.close(() => resolve()));
+      }
     } finally {
       await server.stop();
       await h.cleanup();

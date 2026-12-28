@@ -63,6 +63,28 @@ export interface RexSpeakerStatus {
   playing: boolean;
 }
 
+export interface DesktopPresenceStatus {
+  available: boolean;
+  active: boolean;
+  screenLocked: boolean;
+  onConsole: boolean;
+  lidClosed?: boolean;
+  onlineDisplays?: number;
+  externalDisplays?: number;
+  anyDisplayAwake?: boolean;
+  idleSeconds?: number;
+  reason:
+    | "active"
+    | "screen-locked"
+    | "off-console"
+    | "display-asleep"
+    | "lid-closed"
+    | "idle"
+    | "unsupported";
+}
+
+export type ActiveRouteTarget = "rex-speaker" | "local" | "ntfy" | "silent";
+
 export interface TtsWorkerStatus {
   backend: TtsBackendName;
   warm: boolean;
@@ -84,6 +106,8 @@ export interface DaemonHealth {
   playingClipId?: string;
   tts: TtsWorkerStatus;
   rexSpeaker: RexSpeakerStatus;
+  desktopPresence?: DesktopPresenceStatus;
+  activeRoute?: ActiveRouteTarget;
   dataDir: string;
   port: number;
 }
@@ -120,6 +144,8 @@ export interface AudioConfig {
   maxClips: number;
   nativePlayerBin?: string;
   preferDevice?: string;
+  desktopPresenceInAuto?: boolean;
+  desktopIdleThresholdSec?: number;
 }
 
 export interface SummarizeConfig {
@@ -181,6 +207,29 @@ export interface RexProbeAdapter {
   getSpeakerStatus(): Promise<RexSpeakerStatus>;
   isWorkerPane(env?: NodeJS.ProcessEnv): boolean;
   buildSessionDeepLink(sessionId?: string, blockId?: string): string | undefined;
+}
+
+export interface DesktopPresenceAdapter {
+  getStatus(overrideIdleThresholdSec?: number): Promise<DesktopPresenceStatus>;
+}
+
+export interface DiscoveredModelInfo {
+  id: string;
+  name?: string;
+  aliases?: string[];
+  ownedBy?: string;
+  peer?: string;
+  status?: string;
+}
+
+export interface ConfigUpdatePatch {
+  mode?: VoiceMode;
+  audio?: Partial<AudioConfig>;
+  tts?: Partial<Omit<TtsConfig, "agentVoices">> & {
+    agentVoices?: Record<string, string>;
+  };
+  summarize?: Partial<SummarizeConfig>;
+  ntfy?: Partial<NtfyConfig>;
 }
 
 export interface NotifyOptions {

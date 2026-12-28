@@ -2,10 +2,13 @@ import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { AudioDeviceInfo } from "../audio/player.js";
 import type {
   ClipRecord,
   ClipStatus,
+  ConfigUpdatePatch,
   DaemonHealth,
+  DiscoveredModelInfo,
   RexVoiceConfig,
   SpeakRequest,
   SpeakResponse,
@@ -217,6 +220,50 @@ export class VoiceDaemonClient {
       method: "POST",
       body: JSON.stringify(blockId ? { mode, blockId } : { mode }),
     });
+  }
+
+  async clearPaneMode(
+    blockId: string,
+  ): Promise<{ ok: boolean; mode: VoiceMode; paneModes: Record<string, VoiceMode> }> {
+    return this.requestJson("/playback/mode", {
+      method: "POST",
+      body: JSON.stringify({ blockId, clearPane: true }),
+    });
+  }
+
+  async getConfig(): Promise<{
+    ok: boolean;
+    config: RexVoiceConfig;
+    configPath?: string;
+    pocketVoices: string[];
+  }> {
+    return this.requestJson("/config", { method: "GET" });
+  }
+
+  async updateConfig(patch: ConfigUpdatePatch): Promise<{
+    ok: boolean;
+    config: RexVoiceConfig;
+    health: DaemonHealth;
+  }> {
+    return this.requestJson("/config", {
+      method: "POST",
+      body: JSON.stringify(patch),
+    });
+  }
+
+  async listDevices(): Promise<AudioDeviceInfo[]> {
+    const res = await this.requestJson<{ devices: AudioDeviceInfo[] }>("/devices", { method: "GET" });
+    return res.devices ?? [];
+  }
+
+  async listModels(url?: string): Promise<{
+    ok: boolean;
+    url: string;
+    models: DiscoveredModelInfo[];
+    error?: string;
+  }> {
+    const qs = url ? `?url=${encodeURIComponent(url)}` : "";
+    return this.requestJson(`/models${qs}`, { method: "GET" }, 4000);
   }
 
   async catchup(): Promise<{ ok: boolean; queued: number; clipIds: string[] }> {
