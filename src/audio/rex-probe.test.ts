@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import {
   buildSessionDeepLink,
@@ -155,15 +158,33 @@ test("RexProbe.getSpeakerStatus parses mocked runner stdout", async () => {
   assert.equal(status.playing, false);
 });
 
-test("isWorkerPane detects rex-agents worker panes and respects REX_VOICE_ALLOW_WORKER override", () => {
+test("isWorkerPane detects rex-agents worker panes, allows persistent/taken-over sessions, and respects REX_VOICE_ALLOW_WORKER", () => {
   assert.equal(isWorkerPane({}), false);
   assert.equal(isWorkerPane({ REX_AGENT_LIFECYCLE: "persistent", REX_AGENT_DEPTH: "1" }), false);
+  assert.equal(
+    isWorkerPane({
+      REX_AGENT_RUN_ID: "4e8774ba7154ed7a78d02943",
+      REX_AGENT_NAME: "spotify-alt",
+      REX_AGENT_KIND: "agy",
+      REX_AGENT_LIFECYCLE: "persistent",
+      REX_AGENT_DEPTH: "1",
+    }),
+    false,
+  );
 
   assert.equal(isWorkerPane({ REX_AGENT_WORKER: "1" }), true);
   assert.equal(isWorkerPane({ REX_AGENTS_WORKER: "true" }), true);
   assert.equal(isWorkerPane({ REX_WORKER_ID: "worker-42" }), true);
   assert.equal(isWorkerPane({ REX_AGENT_ROLE: "worker" }), true);
   assert.equal(isWorkerPane({ REX_AGENT_LIFECYCLE: "ephemeral" }), true);
+  assert.equal(
+    isWorkerPane({
+      REX_AGENT_RUN_ID: "ffd849d00fc48decb315aa39",
+      REX_AGENT_LIFECYCLE: "ephemeral",
+    }),
+    true,
+  );
+  assert.equal(isWorkerPane({ REX_AGENT_RUN_ID: "ffd849d00fc48decb315aa39" }), true);
 
   assert.equal(isWorkerPane({ REX_AGENT_WORKER: "0" }), false);
   assert.equal(
@@ -174,6 +195,41 @@ test("isWorkerPane detects rex-agents worker panes and respects REX_VOICE_ALLOW_
     }),
     false,
   );
+
+  const stateDir = mkdtempSync(join(tmpdir(), "rex-agents-state-"));
+  try {
+    const runId = "ffd849d00fc48decb315aa39";
+    const workerDir = join(stateDir, "workers", runId);
+    mkdirSync(workerDir, { recursive: true });
+    assert.equal(
+      isWorkerPane({
+        REX_AGENT_RUN_ID: runId,
+        REX_AGENT_LIFECYCLE: "ephemeral",
+        REX_AGENTS_STATE_DIR: stateDir,
+      }),
+      true,
+    );
+    writeFileSync(join(workerDir, "taken_over"), "1\n", "utf8");
+    assert.equal(
+      isWorkerPane({
+        REX_AGENT_RUN_ID: runId,
+        REX_AGENT_LIFECYCLE: "ephemeral",
+        REX_AGENTS_STATE_DIR: stateDir,
+      }),
+      false,
+    );
+    // Reject path traversal in REX_AGENT_RUN_ID
+    assert.equal(
+      isWorkerPane({
+        REX_AGENT_RUN_ID: "../taken_over",
+        REX_AGENT_LIFECYCLE: "ephemeral",
+        REX_AGENTS_STATE_DIR: stateDir,
+      }),
+      true,
+    );
+  } finally {
+    rmSync(stateDir, { recursive: true, force: true });
+  }
 });
 
 test("buildSessionDeepLink builds rex://session/<id> and strips session: prefix", () => {

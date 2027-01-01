@@ -28,7 +28,7 @@ Register `rex-voice mcp` in your agent's MCP configuration:
 
 ## Stop hooks
 
-`rex-voice hook <agent>-stop` reads the hook JSON payload on stdin, ignores `rex-agents` background worker panes, extracts `<spoken>...</spoken>` blocks when present, condenses markdown and code fences into short spoken prose, and forwards the result to the daemon. It always exits `0` so it never blocks an agent turn.
+`rex-voice hook <agent>-stop` reads the hook JSON payload on stdin, resolves the project workspace from the payload's `cwd` (or `workspacePaths`) instead of the hook process's working directory, ignores ephemeral `rex-agents` background worker panes and subagent turns by default while allowing persistent (`REX_AGENT_LIFECYCLE=persistent`) and taken-over `rex-agents` sessions to speak (set `REX_VOICE_ALLOW_SUBAGENT=1` or `REX_VOICE_ALLOW_WORKER=1` to override), extracts `<spoken>...</spoken>` blocks when present, condenses markdown and code fences into short spoken prose, and forwards the result to the daemon. It always exits `0` so it never blocks an agent turn.
 
 ### Antigravity
 

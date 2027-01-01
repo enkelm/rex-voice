@@ -2,6 +2,16 @@
 
 All notable changes to `rex-voice` are documented in this file.
 
+## v0.1.2
+
+Stop hook fixes across both the Go and TypeScript runtimes for payload workspace resolution, subagent suppression, and persistent or taken-over `rex-agents` sessions.
+
+### Highlights
+
+- **Allow persistent and taken-over `rex-agents` sessions to speak.** Updated `IsWorkerPaneEnv` / `isWorkerPane` so `REX_AGENT_LIFECYCLE=persistent` sessions and panes claimed via `rex-agents takeover` (`taken_over` state marker) speak normally via Stop hooks, while ephemeral background workers stay quiet unless `REX_VOICE_ALLOW_WORKER=1` is set. Unified `stop-hook.ts` and `rex-probe.ts` to share a single worker-pane check.
+- **Resolve Stop hook workspace from payload.** Reads `cwd`, `workingDirectory`, or `workspacePaths[0]` from the hook JSON payload before falling back to the hook process working directory, so per-project `.rex-voice.json` configs apply even when hooks run from an agent config directory.
+- **Suppress subagent Stop hooks by default.** Detects subagent turns from explicit payload fields (`SubagentStop`, `isSubagent`, `parentConversationId`, `agentId`, etc.) and Antigravity subagent dispatch transcripts (`SYSTEM_MESSAGE` with `[Message]` + `sender=` and no `USER_INPUT`), with `REX_VOICE_ALLOW_SUBAGENT=1` or `REX_VOICE_ALLOW_WORKER=1` to opt in.
+
 ## v0.1.1
 
 Per-project `.rex-voice.json` configuration overrides with parity across both the Go and TypeScript runtimes.

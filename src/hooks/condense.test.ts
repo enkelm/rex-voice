@@ -313,11 +313,17 @@ export function hiddenCode() {
 });
 
 describe("stop-hook parsing and execution", () => {
-  it("suppresses worker panes via env vars", () => {
+  it("suppresses ephemeral worker panes via env vars while allowing persistent rex-agents sessions", () => {
     assert.equal(isWorkerPaneEnv({}), false);
     assert.equal(isWorkerPaneEnv({ REX_AGENT_WORKER: "1" }), true);
     assert.equal(isWorkerPaneEnv({ REX_AGENTS_WORKER: "true" }), true);
     assert.equal(isWorkerPaneEnv({ REX_WORKER_ID: "w-123" }), true);
+    assert.equal(isWorkerPaneEnv({ REX_AGENT_RUN_ID: "run-123", REX_AGENT_LIFECYCLE: "ephemeral" }), true);
+    assert.equal(isWorkerPaneEnv({ REX_AGENT_RUN_ID: "run-123" }), true);
+    assert.equal(
+      isWorkerPaneEnv({ REX_AGENT_RUN_ID: "run-123", REX_AGENT_LIFECYCLE: "persistent" }),
+      false,
+    );
     assert.equal(isWorkerPaneEnv({ REX_AGENT_WORKER: "0" }), false);
   });
 
@@ -456,14 +462,34 @@ describe("stop-hook parsing and execution", () => {
     assert.equal(calls[0]?.blockId, "pane-42");
     assert.equal(calls[0]?.text, "Updated foo.ts.");
 
-    // Worker pane suppressed
+    // Ephemeral worker pane suppressed
     const workerRes = await runStopHook("claude-stop", {
       stdinText: JSON.stringify({ last_assistant_message: "Worker done" }),
-      env: { REX_AGENT_WORKER: "1" },
+      env: { REX_AGENT_RUN_ID: "run-ephemeral", REX_AGENT_LIFECYCLE: "ephemeral" },
       client: fakeClient,
     });
     assert.equal(workerRes.spoken, false);
     assert.equal(workerRes.reason, "worker-pane");
+
+    // Persistent rex-agents session speaks normally
+    const persistentRes = await runStopHook("agy-stop", {
+      stdinText: JSON.stringify({
+        fullyIdle: true,
+        conversationId: "conv-persistent",
+        lastAssistantMessage: "Persistent session finished cleanly.",
+      }),
+      env: {
+        REX_AGENT_RUN_ID: "4e8774ba7154ed7a78d02943",
+        REX_AGENT_LIFECYCLE: "persistent",
+        REX_AGENT_KIND: "agy",
+      },
+      cwd: "/tmp/proj",
+      config: defaultConfig("/tmp/rex-voice-unused"),
+      client: fakeClient,
+    });
+    assert.equal(persistentRes.spoken, true);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1]?.agent, "agy");
 
     // Malformed stdin & throwing client never throw
     const badRes = await runStopHook("codex-stop", {
@@ -534,6 +560,207 @@ describe("stop-hook parsing and execution", () => {
       assert.ok((calls[0]?.text.length ?? 0) <= 90);
     } finally {
       rmSync(projDir, { recursive: true, force: true });
+    }
+  });
+
+  it("prefers hook payload cwd and workspacePaths over hook process cwd", async () => {
+    const hookDir = mkdtempSync(join(tmpdir(), "rex-voice-hook-config-"));
+    const projDir = mkdtempSync(join(tmpdir(), "rex-voice-hook-workspace-"));
+    try {
+      writeFileSync(
+        join(projDir, ".rex-voice.json"),
+        JSON.stringify({ persistRawText: false }),
+        "utf8",
+      );
+
+      const calls: SpeakRequest[] = [];
+      const fakeClient = {
+        async ensureDaemon() {
+          return true;
+        },
+        async speak(req: SpeakRequest): Promise<SpeakResponse> {
+          calls.push(req);
+          return {
+            clip: {
+              id: "clip-cwd",
+              createdAt: new Date().toISOString(),
+              agent: req.agent ?? "agy",
+              host: "test",
+              text: req.text,
+              mimeType: "audio/wav",
+              status: "queued",
+            },
+            audioUrl: "http://127.0.0.1:47821/clips/clip-cwd/audio",
+          };
+        },
+      };
+
+      const res = await runStopHook("agy-stop", {
+        stdinText: JSON.stringify({
+          fullyIdle: true,
+          conversationId: "conv-cwd",
+          cwd: projDir,
+          lastAssistantMessage: "Release checks passed.",
+        }),
+        env: {},
+        cwd: hookDir,
+        config: defaultConfig("/tmp/rex-voice-unused"),
+        client: fakeClient,
+      });
+
+      assert.equal(res.spoken, true);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0]?.cwd, projDir);
+      assert.equal(calls[0]?.rawText, undefined);
+
+      const fromWorkspace = await parseStopHookInput(
+        "agy-stop",
+        JSON.stringify({
+          fullyIdle: true,
+          workspacePaths: ["/Users/dev/my-app", "/Users/dev/other"],
+          lastAssistantMessage: "Done.",
+        }),
+      );
+      assert.equal(fromWorkspace?.cwd, "/Users/dev/my-app");
+    } finally {
+      rmSync(hookDir, { recursive: true, force: true });
+      rmSync(projDir, { recursive: true, force: true });
+    }
+  });
+
+  it("suppresses subagent stop hooks by default and allows opt-in via env", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rex-voice-subagent-test-"));
+    try {
+      const subagentTranscript = join(dir, "subagent.jsonl");
+      writeFileSync(
+        subagentTranscript,
+        [
+          JSON.stringify({
+            step_index: 0,
+            source: "SYSTEM",
+            type: "SYSTEM_MESSAGE",
+            content:
+              "The following is a <SYSTEM_MESSAGE>\n[Message] timestamp=2027-01-01T15:35:50Z sender=parent-conv-1 priority=MESSAGE_PRIORITY_HIGH content=Check repo",
+          }),
+          JSON.stringify({
+            step_index: 1,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            content: "Done and reported to parent agent.",
+          }),
+        ].join("\n"),
+      );
+
+      const userTranscript = join(dir, "user.jsonl");
+      writeFileSync(
+        userTranscript,
+        [
+          JSON.stringify({
+            step_index: 0,
+            source: "SYSTEM",
+            type: "SYSTEM_MESSAGE",
+            content: "Welcome to the workspace.",
+          }),
+          JSON.stringify({
+            step_index: 1,
+            source: "USER_EXPLICIT",
+            type: "USER_INPUT",
+            content: "Fix the bug",
+          }),
+          JSON.stringify({
+            step_index: 2,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            content: "Fixed the bug.",
+          }),
+        ].join("\n"),
+      );
+
+      const calls: SpeakRequest[] = [];
+      const fakeClient = {
+        async ensureDaemon() {
+          return true;
+        },
+        async speak(req: SpeakRequest): Promise<SpeakResponse> {
+          calls.push(req);
+          return {
+            clip: {
+              id: "clip-sub",
+              createdAt: new Date().toISOString(),
+              agent: req.agent ?? "agy",
+              host: "test",
+              text: req.text,
+              mimeType: "audio/wav",
+              status: "queued",
+            },
+            audioUrl: "http://127.0.0.1:47821/clips/clip-sub/audio",
+          };
+        },
+      };
+
+      // Antigravity subagent transcript is suppressed by default.
+      const subRes = await runStopHook("agy-stop", {
+        stdinText: JSON.stringify({
+          fullyIdle: true,
+          conversationId: "sub-1",
+          transcriptPath: subagentTranscript,
+        }),
+        env: {},
+        cwd: dir,
+        config: defaultConfig("/tmp/rex-voice-unused"),
+        client: fakeClient,
+      });
+      assert.equal(subRes.spoken, false);
+      assert.equal(subRes.reason, "subagent");
+      assert.equal(calls.length, 0);
+
+      // Explicit payload markers also suppress subagents.
+      const payloadSubRes = await runStopHook("claude-stop", {
+        stdinText: JSON.stringify({
+          hook_event_name: "SubagentStop",
+          agent_id: "sub-9",
+          last_assistant_message: "Done.",
+        }),
+        env: {},
+        cwd: dir,
+        config: defaultConfig("/tmp/rex-voice-unused"),
+        client: fakeClient,
+      });
+      assert.equal(payloadSubRes.spoken, false);
+      assert.equal(payloadSubRes.reason, "subagent");
+      assert.equal(calls.length, 0);
+
+      // Opt-in override allows subagent speech.
+      const allowedRes = await runStopHook("agy-stop", {
+        stdinText: JSON.stringify({
+          fullyIdle: true,
+          conversationId: "sub-1",
+          transcriptPath: subagentTranscript,
+        }),
+        env: { REX_VOICE_ALLOW_SUBAGENT: "1" },
+        cwd: dir,
+        config: defaultConfig("/tmp/rex-voice-unused"),
+        client: fakeClient,
+      });
+      assert.equal(allowedRes.spoken, true);
+      assert.equal(calls.length, 1);
+
+      // Normal user transcript (even with a SessionStart system message) still speaks.
+      const userRes = await runStopHook("agy-stop", {
+        stdinText: JSON.stringify({
+          fullyIdle: true,
+          conversationId: "user-1",
+          transcriptPath: userTranscript,
+        }),
+        env: {},
+        cwd: dir,
+        config: defaultConfig("/tmp/rex-voice-unused"),
+        client: fakeClient,
+      });
+      assert.equal(userRes.spoken, true);
+      assert.equal(calls.length, 2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

@@ -84,6 +84,7 @@ export {
 } from "./hooks/condense.js";
 export {
   extractAssistantFromTranscript,
+  isSubagentAllowedEnv,
   isWorkerPaneEnv,
   parseStopHookInput,
   runStopHook,

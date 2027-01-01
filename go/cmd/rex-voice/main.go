@@ -26,7 +26,7 @@ import (
 	"github.com/enkelm/rex-voice/internal/types"
 )
 
-var version = "0.1.1"
+var version = "0.1.2"
 
 func printHelp() {
 	fmt.Printf(`rex-voice v%s - local voice output daemon, MCP server, and SQLite clip archive

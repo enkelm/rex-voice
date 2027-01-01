@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { isWorkerPane } from "../audio/rex-probe.js";
 import { loadConfig } from "../config.js";
 import { VoiceDaemonClient } from "../daemon/client.js";
 import { loadProjectConfig, mergeSummarizeConfig } from "../project-config.js";
@@ -14,6 +15,8 @@ export interface ParsedHookTurn {
   rawText: string;
   turnKey: string;
   sessionId?: string;
+  cwd?: string;
+  isSubagent?: boolean;
 }
 
 export interface StopHookClient {
@@ -46,11 +49,50 @@ function isTruthyEnv(value: string | undefined): boolean {
 }
 
 export function isWorkerPaneEnv(env: NodeJS.ProcessEnv = process.env): boolean {
-  return (
-    isTruthyEnv(env.REX_AGENT_WORKER) ||
-    isTruthyEnv(env.REX_AGENTS_WORKER) ||
-    isTruthyEnv(env.REX_WORKER_ID) ||
-    isTruthyEnv(env.REX_AGENT_RUN_ID)
+  return isWorkerPane(env);
+}
+
+export function isSubagentAllowedEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  return isTruthyEnv(env.REX_VOICE_ALLOW_SUBAGENT) || isTruthyEnv(env.REX_VOICE_ALLOW_WORKER);
+}
+
+function extractPayloadCwd(payload: Record<string, unknown>): string | undefined {
+  const direct = firstNonEmptyString(payload, ["cwd", "workingDirectory", "working_directory"]);
+  if (direct) return direct;
+  for (const key of ["workspacePaths", "workspace_paths"] as const) {
+    const val = payload[key];
+    if (Array.isArray(val)) {
+      for (const item of val) {
+        if (typeof item === "string" && item.trim().length > 0) {
+          return item.trim();
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+function isSubagentPayload(payload: Record<string, unknown>): boolean {
+  const hookEvent = firstNonEmptyString(payload, ["hookEventName", "hook_event_name"]);
+  if (hookEvent && hookEvent.toLowerCase() === "subagentstop") {
+    return true;
+  }
+  if (payload.isSubagent === true || payload.is_subagent === true) {
+    return true;
+  }
+  return Boolean(
+    firstNonEmptyString(payload, [
+      "parentConversationId",
+      "parent_conversation_id",
+      "parentSessionId",
+      "parent_session_id",
+      "agentId",
+      "agent_id",
+      "subagentType",
+      "subagent_type",
+      "subagentRole",
+      "subagent_role",
+    ]),
   );
 }
 
@@ -170,52 +212,87 @@ function extractAssistantTextFromEntry(entry: unknown): string | undefined {
   return undefined;
 }
 
-export async function extractAssistantFromTranscript(transcriptPath: string): Promise<string> {
+interface TranscriptInspection {
+  lastAssistant: string;
+  isSubagent: boolean;
+}
+
+function inspectTranscriptEntries(entries: unknown[]): TranscriptInspection {
+  let sawUserInput = false;
+  let sawSubagentDispatch = false;
+
+  for (const entry of entries) {
+    if (!isRecord(entry)) continue;
+    if (entry.type === "USER_INPUT" || entry.source === "USER_EXPLICIT" || entry.role === "user") {
+      sawUserInput = true;
+      break;
+    }
+    if (entry.type === "SYSTEM_MESSAGE" || entry.source === "SYSTEM") {
+      const content = extractTextFromContent(entry.content ?? entry.text ?? entry.message);
+      if (content.includes("[Message]") && content.includes("sender=")) {
+        sawSubagentDispatch = true;
+      }
+    }
+  }
+
+  let lastAssistant = "";
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const text = extractAssistantTextFromEntry(entries[i]);
+    if (text) {
+      lastAssistant = text;
+      break;
+    }
+  }
+
+  return {
+    lastAssistant,
+    isSubagent: !sawUserInput && sawSubagentDispatch,
+  };
+}
+
+async function inspectTranscriptFile(transcriptPath: string): Promise<TranscriptInspection> {
   let raw: string;
   try {
     raw = await readFile(transcriptPath, "utf8");
   } catch {
-    return "";
+    return { lastAssistant: "", isSubagent: false };
   }
 
-  // Try JSONL from the end first.
-  const lines = raw.split(/\r?\n/);
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const line = lines[i]?.trim();
-    if (!line) continue;
+  const entries: unknown[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
     try {
-      const parsed = JSON.parse(line) as unknown;
-      const text = extractAssistantTextFromEntry(parsed);
-      if (text) return text;
+      entries.push(JSON.parse(trimmed) as unknown);
     } catch {
       continue;
     }
   }
+  if (entries.length > 0) {
+    return inspectTranscriptEntries(entries);
+  }
 
-  // Fallback to whole-file JSON.
   try {
     const whole = JSON.parse(raw) as unknown;
     if (Array.isArray(whole)) {
-      for (let i = whole.length - 1; i >= 0; i -= 1) {
-        const text = extractAssistantTextFromEntry(whole[i]);
-        if (text) return text;
-      }
-    } else if (isRecord(whole)) {
+      return inspectTranscriptEntries(whole);
+    }
+    if (isRecord(whole)) {
       const list = whole.messages ?? whole.entries ?? whole.steps;
       if (Array.isArray(list)) {
-        for (let i = list.length - 1; i >= 0; i -= 1) {
-          const text = extractAssistantTextFromEntry(list[i]);
-          if (text) return text;
-        }
+        return inspectTranscriptEntries(list);
       }
-      const text = extractAssistantTextFromEntry(whole);
-      if (text) return text;
+      return inspectTranscriptEntries([whole]);
     }
   } catch {
-    return "";
+    return { lastAssistant: "", isSubagent: false };
   }
 
-  return "";
+  return { lastAssistant: "", isSubagent: false };
+}
+
+export async function extractAssistantFromTranscript(transcriptPath: string): Promise<string> {
+  return (await inspectTranscriptFile(transcriptPath)).lastAssistant;
 }
 
 function parsePayload(stdinText: string): Record<string, unknown> {
@@ -258,6 +335,8 @@ export async function parseStopHookInput(
   stdinText: string,
 ): Promise<ParsedHookTurn | null> {
   const payload = parsePayload(stdinText);
+  const payloadCwd = extractPayloadCwd(payload);
+  const payloadSubagent = isSubagentPayload(payload);
 
   if (kind === "agy-stop") {
     if (payload.fullyIdle === false) return null;
@@ -275,8 +354,15 @@ export async function parseStopHookInput(
       "response",
       "message",
     ]);
-    if (!rawText && transcriptPath) {
-      rawText = (await extractAssistantFromTranscript(transcriptPath)) || undefined;
+    let isSubagent = payloadSubagent;
+    if (transcriptPath && (!rawText || !isSubagent)) {
+      const inspected = await inspectTranscriptFile(transcriptPath);
+      if (!rawText && inspected.lastAssistant) {
+        rawText = inspected.lastAssistant;
+      }
+      if (inspected.isSubagent) {
+        isSubagent = true;
+      }
     }
     if (!rawText) return null;
     return {
@@ -284,6 +370,8 @@ export async function parseStopHookInput(
       agent: "agy",
       rawText,
       sessionId,
+      cwd: payloadCwd,
+      isSubagent,
       turnKey: buildTurnKey(kind, payload, sessionId, rawText),
     };
   }
@@ -301,6 +389,8 @@ export async function parseStopHookInput(
       agent: "claude",
       rawText,
       sessionId,
+      cwd: payloadCwd,
+      isSubagent: payloadSubagent,
       turnKey: buildTurnKey(kind, payload, sessionId, rawText),
     };
   }
@@ -334,6 +424,8 @@ export async function parseStopHookInput(
       agent: "codex",
       rawText,
       sessionId,
+      cwd: payloadCwd,
+      isSubagent: payloadSubagent,
       turnKey: buildTurnKey(kind, payload, sessionId, rawText),
     };
   }
@@ -357,6 +449,8 @@ export async function parseStopHookInput(
     agent: "pi",
     rawText,
     sessionId,
+    cwd: payloadCwd,
+    isSubagent: payloadSubagent,
     turnKey: buildTurnKey(kind, payload, sessionId, rawText),
   };
 }
@@ -397,8 +491,11 @@ export async function runStopHook(
     if (!parsed) {
       return { spoken: false, reason: "no-assistant-text" };
     }
+    if (parsed.isSubagent && !isSubagentAllowedEnv(env)) {
+      return { spoken: false, reason: "subagent" };
+    }
 
-    const cwd = opts.cwd ?? process.cwd();
+    const cwd = parsed.cwd ?? opts.cwd ?? process.cwd();
     const config = opts.config ?? loadConfig();
     const projectConfig = loadProjectConfig(cwd);
     const summarizeConfig = mergeSummarizeConfig(config.summarize, projectConfig);

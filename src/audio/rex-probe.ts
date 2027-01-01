@@ -130,8 +130,27 @@ export function parseRexSpeakerStatus(stdout: string): RexSpeakerStatus {
   };
 }
 
+const SAFE_WORKER_ID_RE = /^[a-zA-Z0-9_-]+$/;
+
+function isTakenOverRexAgent(runId: string, env: NodeJS.ProcessEnv): boolean {
+  if (!SAFE_WORKER_ID_RE.test(runId)) {
+    return false;
+  }
+  const explicitStateDir = env.REX_AGENTS_STATE_DIR?.trim();
+  const xdgStateHome = env.XDG_STATE_HOME?.trim();
+  const home = env.HOME?.trim() || homedir();
+  const stateDir = explicitStateDir
+    ? explicitStateDir
+    : xdgStateHome
+      ? join(xdgStateHome, "rex-agents")
+      : join(home, ".local", "state", "rex-agents");
+  return existsSync(join(stateDir, "workers", runId, "taken_over"));
+}
+
 /**
- * Detect background `rex-agents` worker panes so background workers stay quiet by default.
+ * Detect background `rex-agents` worker panes so ephemeral delegated workers stay quiet by default.
+ * Persistent `rex-agents` sessions (`REX_AGENT_LIFECYCLE=persistent`) and panes claimed via
+ * `rex-agents takeover` are treated as interactive user sessions and allowed to speak.
  * Set `REX_VOICE_ALLOW_WORKER=1` to override and allow worker speech.
  */
 export function isWorkerPane(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -154,7 +173,20 @@ export function isWorkerPane(env: NodeJS.ProcessEnv = process.env): boolean {
   }
 
   const lifecycle = env.REX_AGENT_LIFECYCLE?.trim().toLowerCase();
+  if (lifecycle === "persistent") {
+    return false;
+  }
+
+  const runId = env.REX_AGENT_RUN_ID?.trim();
+  if (runId && isTakenOverRexAgent(runId, env)) {
+    return false;
+  }
+
   if (lifecycle === "worker" || lifecycle === "ephemeral") {
+    return true;
+  }
+
+  if (isTruthyFlag(runId)) {
     return true;
   }
 

@@ -15,8 +15,9 @@ import (
 )
 
 var (
-	reKeyValue    = regexp.MustCompile(`^([a-zA-Z0-9_-]+)\s*(?::\s*|\s+)(.*)$`)
-	reStreamOwner = regexp.MustCompile(`(?i)^(.*?)\s*\(\s*streaming\s*:\s*([a-zA-Z0-9]+)\s*\)\s*$`)
+	reKeyValue     = regexp.MustCompile(`^([a-zA-Z0-9_-]+)\s*(?::\s*|\s+)(.*)$`)
+	reStreamOwner  = regexp.MustCompile(`(?i)^(.*?)\s*\(\s*streaming\s*:\s*([a-zA-Z0-9]+)\s*\)\s*$`)
+	reSafeWorkerID = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 )
 
 func parseYesNo(v string) bool {
@@ -94,6 +95,29 @@ func ParseRexSpeakerStatus(stdout string) types.RexSpeakerStatus {
 	return st
 }
 
+func isTakenOverRexAgent(runID string, lookup func(string) string) bool {
+	if !reSafeWorkerID.MatchString(runID) {
+		return false
+	}
+	stateDir := strings.TrimSpace(lookup("REX_AGENTS_STATE_DIR"))
+	if stateDir == "" {
+		if xdg := strings.TrimSpace(lookup("XDG_STATE_HOME")); xdg != "" {
+			stateDir = filepath.Join(xdg, "rex-agents")
+		} else {
+			home := strings.TrimSpace(lookup("HOME"))
+			if home == "" {
+				home, _ = os.UserHomeDir()
+			}
+			if home == "" {
+				return false
+			}
+			stateDir = filepath.Join(home, ".local", "state", "rex-agents")
+		}
+	}
+	_, err := os.Stat(filepath.Join(stateDir, "workers", runID, "taken_over"))
+	return err == nil
+}
+
 func IsWorkerPaneEnv(lookup func(string) string) bool {
 	truthy := func(k string) bool {
 		v := strings.ToLower(strings.TrimSpace(lookup(k)))
@@ -102,7 +126,7 @@ func IsWorkerPaneEnv(lookup func(string) string) bool {
 	if truthy("REX_VOICE_ALLOW_WORKER") {
 		return false
 	}
-	if truthy("REX_AGENT_WORKER") || truthy("REX_AGENTS_WORKER") || truthy("REX_WORKER") || truthy("REX_AGENT_RUN_ID") || strings.TrimSpace(lookup("REX_WORKER_ID")) != "" {
+	if truthy("REX_AGENT_WORKER") || truthy("REX_AGENTS_WORKER") || truthy("REX_WORKER") || strings.TrimSpace(lookup("REX_WORKER_ID")) != "" {
 		return true
 	}
 	role := strings.ToLower(strings.TrimSpace(lookup("REX_AGENT_ROLE")))
@@ -110,7 +134,17 @@ func IsWorkerPaneEnv(lookup func(string) string) bool {
 		return true
 	}
 	lc := strings.ToLower(strings.TrimSpace(lookup("REX_AGENT_LIFECYCLE")))
-	return lc == "worker" || lc == "ephemeral"
+	if lc == "persistent" {
+		return false
+	}
+	runID := strings.TrimSpace(lookup("REX_AGENT_RUN_ID"))
+	if runID != "" && isTakenOverRexAgent(runID, lookup) {
+		return false
+	}
+	if lc == "worker" || lc == "ephemeral" {
+		return true
+	}
+	return truthy("REX_AGENT_RUN_ID")
 }
 
 func ResolveRexBin(configured string) string {
