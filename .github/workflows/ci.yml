@@ -33,32 +33,22 @@ jobs:
           cache-dependency-path: go/go.sum
 
       - name: Check shell scripts
-        run: |
-          sh -n bin/rex-voice
-          bash -n scripts/build-go.sh scripts/build-native.sh scripts/install.sh scripts/install-models.sh scripts/test-container.sh
+        run: bash scripts/ci-steps.sh shell
 
       - name: Install Node dependencies
-        run: npm ci
+        run: bash scripts/ci-steps.sh install
 
       - name: Typecheck TypeScript
-        run: npm run typecheck
+        run: bash scripts/ci-steps.sh typecheck
 
       - name: Build TypeScript, Go, and native helper
-        run: |
-          npm run build
-          bash scripts/build-go.sh --required
-          bash scripts/build-native.sh
+        run: bash scripts/ci-steps.sh build
 
       - name: Run TypeScript tests
-        run: npm test
+        run: bash scripts/ci-steps.sh test-ts
 
       - name: Vet and test Go
-        working-directory: go
-        run: |
-          go vet ./...
-          go test -race ./...
+        run: bash scripts/ci-steps.sh test-go
 
       - name: Smoke test unified launcher
-        run: |
-          ./bin/rex-voice --version
-          ./bin/rex-voice setup >/dev/null
+        run: bash scripts/ci-steps.sh smoke

@@ -304,6 +304,9 @@ ON CONFLICT(id) DO UPDATE SET
 func (s *ClipStore) Add(clip types.ClipRecord) (types.ClipRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		return types.ClipRecord{}, errors.New("clip store closed")
+	}
 	if clip.Kind == "" {
 		clip.Kind = types.KindSpeech
 	}
@@ -322,6 +325,9 @@ func (s *ClipStore) Add(clip types.ClipRecord) (types.ClipRecord, error) {
 func (s *ClipStore) Update(id string, patch ClipPatch) (*types.ClipRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		return nil, errors.New("clip store closed")
+	}
 
 	sets := make([]string, 0, 6)
 	args := make([]any, 0, 7)
@@ -399,6 +405,9 @@ SELECT c.id, c.created_at, c.agent, c.session_id, c.block_id, c.cwd, c.host,
 `
 
 func (s *ClipStore) getLocked(id string) (*types.ClipRecord, error) {
+	if s.db == nil {
+		return nil, nil
+	}
 	row := s.db.QueryRow(selectClipCols+"FROM clips c WHERE c.id = ?", id)
 	c, err := scanClip(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -428,6 +437,9 @@ func (s *ClipStore) Latest() *types.ClipRecord {
 func (s *ClipStore) CountByStatus(status types.ClipStatus) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		return 0
+	}
 	var n int
 	_ = s.db.QueryRow("SELECT COUNT(*) FROM clips WHERE status = ?", string(status)).Scan(&n)
 	return n
@@ -449,6 +461,9 @@ func buildFtsQuery(q string) string {
 func (s *ClipStore) List(filter ClipListFilter) []types.ClipRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		return []types.ClipRecord{}
+	}
 
 	if filter.HasLimit && filter.Limit == 0 {
 		return []types.ClipRecord{}
@@ -564,6 +579,9 @@ func (s *ClipStore) MarkTurnSpoken(turnKey, clipID string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		return
+	}
 	_, _ = s.db.Exec(
 		`INSERT INTO spoken_turns(turn_key, clip_id, created_at) VALUES (?, ?, ?)
 		 ON CONFLICT(turn_key) DO UPDATE SET clip_id=excluded.clip_id, created_at=excluded.created_at`,
@@ -581,6 +599,9 @@ func (s *ClipStore) HasTurnSpoken(turnKey string) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		return false
+	}
 	var exists int
 	err := s.db.QueryRow("SELECT 1 FROM spoken_turns WHERE turn_key = ? LIMIT 1", turnKey).Scan(&exists)
 	return err == nil
@@ -592,6 +613,9 @@ func (s *ClipStore) GetTurnClipID(turnKey string) string {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		return ""
+	}
 	var clipID string
 	_ = s.db.QueryRow("SELECT clip_id FROM spoken_turns WHERE turn_key = ? LIMIT 1", turnKey).Scan(&clipID)
 	return clipID
@@ -603,6 +627,9 @@ func (s *ClipStore) Prune(maxClips int) []types.ClipRecord {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		return nil
+	}
 
 	rows, err := s.db.Query(
 		selectClipCols+"FROM clips c WHERE c.seq NOT IN (SELECT seq FROM clips ORDER BY seq DESC LIMIT ?) ORDER BY c.seq DESC",

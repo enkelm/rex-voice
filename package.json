@@ -48,6 +48,9 @@
     "test": "npm run build && node --test 'dist/**/*.test.js'",
     "test:go": "cd go && go test ./...",
     "test:all": "npm test && npm run test:go",
+    "ci:local": "bash scripts/ci-local.sh",
+    "hooks:install": "bash scripts/install-hooks.sh",
+    "prepare": "if [ -z \"${CI:-}\" ] && ([ -d .git ] || [ -f .git ]); then bash scripts/install-hooks.sh; fi",
     "typecheck": "tsc --noEmit",
     "clean": "rm -rf dist bin/rex-voice-go bin/rex-voice-play bin/*.tmp*"
   },

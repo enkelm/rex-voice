@@ -203,6 +203,8 @@ export class PromptStore {
         this.waiters.set(id, set);
       }
       set.add(waiter);
+      // Keep the event loop alive while a caller is actively awaiting expiry.
+      this.expiryTimers.get(id)?.ref();
 
       if (timeoutMs !== undefined && Number.isFinite(timeoutMs)) {
         waiter.timer = setTimeout(() => {
@@ -211,12 +213,12 @@ export class PromptStore {
             currentSet.delete(waiter);
             if (currentSet.size === 0) {
               this.waiters.delete(id);
+              this.expiryTimers.get(id)?.unref();
             }
           }
           const latest = this.prompts.get(id);
           resolve(latest ? clonePrompt(latest) : undefined);
         }, timeoutMs);
-        waiter.timer.unref();
       }
     });
   }

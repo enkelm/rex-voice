@@ -1,14 +1,16 @@
 PREFIX ?= $(HOME)/.local/bin
 
-.PHONY: help build build-ts build-go build-native install install-models uninstall test test-ts test-go test-container typecheck vet check clean
+.PHONY: help build build-ts build-go build-native install install-models install-hooks uninstall test test-ts test-go test-container ci-local typecheck vet check clean
 
 help:
 	@echo "rex-voice targets:"
 	@echo "  make install         Install deps, build all components, pre-warm models, and link rex-voice into $(PREFIX)"
 	@echo "  make install-models  Pre-download Pocket TTS weights and default agent voices"
+	@echo "  make install-hooks   Configure git core.hooksPath -> .githooks (local CI pre-push hook)"
 	@echo "  make build           Build TypeScript, Go (if installed), and macOS CoreAudio helper"
 	@echo "  make test            Run TypeScript and Go test suites"
 	@echo "  make test-container  Run clean-room Docker E2E install + Pocket TTS synthesis test"
+	@echo "  make ci-local        Run clean-room local clone of GitHub Actions CI (ubuntu + macOS)"
 	@echo "  make check           Run typecheck, go vet, build, and all tests"
 	@echo "  make uninstall       Remove $(PREFIX)/rex-voice symlink"
 	@echo "  make clean           Remove build outputs (dist/, bin/rex-voice-go, bin/rex-voice-play)"
@@ -31,8 +33,14 @@ install:
 install-models:
 	bash scripts/install-models.sh
 
+install-hooks:
+	bash scripts/install-hooks.sh
+
 test-container:
 	bash scripts/test-container.sh
+
+ci-local:
+	bash scripts/ci-local.sh
 
 uninstall:
 	@if [ -L "$(PREFIX)/rex-voice" ]; then \

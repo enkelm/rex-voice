@@ -147,6 +147,15 @@ test("PromptStore expires prompts on timeout and notifies waiters + onChange", a
       assert.equal(late.prompt?.status, "timed_out");
       assert.equal(late.prompt?.answer, undefined);
     }
+
+    // Awaiting expiry with no per-waiter timeout must still resolve on expiry.
+    const prompt2 = store.create({
+      question: "Continue without waiter timeout?",
+      timeoutMs: 40,
+    });
+    const waited2 = await store.waitForResolution(prompt2.id);
+    assert.equal(waited2?.status, "timed_out");
+    assert.equal(store.pendingCount(), 0);
   } finally {
     store.dispose();
   }

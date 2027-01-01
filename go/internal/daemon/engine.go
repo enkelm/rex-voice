@@ -88,9 +88,10 @@ type Engine struct {
 	lastActiveRoute    types.ActiveRouteTarget
 	eventListeners     map[int]func(types.VoiceEvent)
 	nextListenerID     int
-	idleWaiters        []chan struct{}
-	stopReconnectCh    chan struct{}
-	reconnectStopOnce  sync.Once
+	idleWaiters       []chan struct{}
+	stopReconnectCh   chan struct{}
+	reconnectStopOnce sync.Once
+	bgWG              sync.WaitGroup
 }
 
 func NewEngine(deps EngineDeps) *Engine {
@@ -137,7 +138,11 @@ func NewEngine(deps EngineDeps) *Engine {
 		}
 	})
 
-	go e.reconnectLoop(pollInterval)
+	e.bgWG.Add(1)
+	go func() {
+		defer e.bgWG.Done()
+		e.reconnectLoop(pollInterval)
+	}()
 	return e
 }
 
@@ -921,8 +926,12 @@ func (e *Engine) kickDrain() {
 		return
 	}
 	e.draining = true
+	e.bgWG.Add(1)
 	e.mu.Unlock()
-	go e.drainQueue()
+	go func() {
+		defer e.bgWG.Done()
+		e.drainQueue()
+	}()
 }
 
 func (e *Engine) drainQueue() {
@@ -1031,6 +1040,11 @@ func (e *Engine) playClip(clip types.ClipRecord, device string, sink types.Audio
 	ctx, cancel := context.WithCancel(context.Background())
 
 	e.mu.Lock()
+	if e.isShutdown {
+		e.mu.Unlock()
+		cancel()
+		return
+	}
 	e.playingClipID = clip.ID
 	e.playingPriority = priority
 	e.playingSink = sink
@@ -1989,6 +2003,7 @@ func (e *Engine) Shutdown(ctx context.Context) {
 		cancel()
 	}
 	e.player.Stop()
+	e.bgWG.Wait()
 	e.prompts.Dispose()
 	if e.tts != nil {
 		_ = e.tts.Unload(ctx)

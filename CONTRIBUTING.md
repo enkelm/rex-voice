@@ -27,6 +27,8 @@ Useful targets:
 make build          # build TypeScript, Go, and native macOS helper
 make test           # run TypeScript and Go test suites
 make test-container # run clean-room Docker E2E install + Pocket TTS test
+make ci-local       # run clean-room local clone of GitHub Actions CI (ubuntu + macOS)
+make install-hooks  # enable the .githooks/pre-push local CI gate
 make typecheck      # tsc --noEmit
 make vet            # go vet ./...
 make clean          # remove build artifacts

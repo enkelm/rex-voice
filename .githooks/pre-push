@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Git pre-push hook: runs the full local CI matrix (ubuntu-latest Docker + macos-latest clean-room)
+# against the exact commit(s) being pushed so broken commits cannot reach GitHub Actions.
+
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+ZERO_SHA="0000000000000000000000000000000000000000"
+
+declare -a SHAS=()
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  # Skip empty lines or branch/tag deletions.
+  if [[ -z "${local_sha:-}" || "${local_sha}" == "${ZERO_SHA}" ]]; then
+    continue
+  fi
+
+  # Deduplicate commits (e.g., pushing main and a tag pointing to the same SHA).
+  already_seen=0
+  for seen in "${SHAS[@]+"${SHAS[@]}"}"; do
+    if [[ "${seen}" == "${local_sha}" ]]; then
+      already_seen=1
+      break
+    fi
+  done
+  if [[ "${already_seen}" -eq 0 ]]; then
+    SHAS+=("${local_sha}")
+  fi
+done
+
+if [[ "${#SHAS[@]}" -eq 0 ]]; then
+  exit 0
+fi
+
+for sha in "${SHAS[@]}"; do
+  short_sha="$(git -C "${ROOT_DIR}" rev-parse --short "${sha}")"
+  echo "==> [pre-push] Verifying commit ${short_sha} against local CI clone"
+  "${ROOT_DIR}/scripts/ci-local.sh" --ref "${sha}"
+done
