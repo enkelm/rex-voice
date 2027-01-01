@@ -38,19 +38,30 @@ rex-voice setup                  # print hook and MCP configuration snippets
 
 ## Voice Inbox TUI (`rex-voice ui`)
 
-- `1` / `2` or `Tab`: switch between Inbox and Settings (mode, desktop presence, CoreAudio output device, TTS engine and voices, summarizer model picker).
-- `h` / `p` / `a` / `u` / `t` / `/`: filter by host, project, agent, unheard status, Timeline vs Threads view, and live search (`x` resets filters).
-- `j` / `k`: move selection.
-- `Enter`: replay selected clip or open thread.
+### Global & Navigation
+- `1` / `2` or `Tab` / `Shift+Tab`: switch between **Inbox** and **Settings**.
+- `j` / `k` or `↑` / `↓`, `PgUp` / `PgDn`, `Home` / `End`: move selection and scroll.
+- `?`: open the grouped keyboard shortcuts overlay.
+- `Esc`: safely dismiss active modals, live search, or thread view (never quits the app).
+- `q` or `Ctrl+C`: close the TUI.
+
+### Inbox
+- `h` / `p` / `a` / `u` / `t` / `/`: filter by host, project, agent, unheard status, Timeline vs Threads view, and live search with cursor editing (`x` resets filters).
+- `Enter` / `Space`: replay selected clip or open thread.
+- `A`: open the Prompt Reply modal for the oldest pending prompt (supports numbered quick choices and custom text replies).
+- `b` / `c`: synthesize a spoken briefing or catch up all unheard clips.
 - `v`: toggle spoken memo vs original text.
-- `r`: replay latest clip.
-- `s`: stop playback and clear queue.
-- `m`: toggle mute.
-- `o`: cycle global mode (`auto` -> `on` -> `off`).
-- `P`: cycle current pane mode.
-- `c`: catch up unheard clips.
-- `g`: focus the originating Rex pane.
-- `q`: close.
+- `r` / `s`: replay latest clip / stop playback and clear queue.
+- `m` / `o` / `P`: toggle mute, cycle global mode (`auto` -> `on` -> `off`), or cycle current Rex pane mode.
+- `g`: focus the originating Rex pane (`R` refreshes archive, devices, and models).
+
+### Categorized Settings Workspace
+- Five focused sections (**Routing**, **Voices & TTS**, **Speech-to-Text**, **Summarizer**, **Alerts (ntfy)**) with a split category rail on wide terminals (`>= 88` cols) and a compact sub-tab bar in narrow floating panes, plus a live bottom inspector explaining each focused setting and inactive dependencies.
+- `[` / `]` or `H` / `L`: switch settings section.
+- `←` / `→` or `h` / `l`: step toggles, segmented controls, sliders, or cycle picker values inline.
+- `Enter` / `Space`: toggle controls, open the searchable **Option Picker Modal** (audio devices, discovered LLM models, agent voices, cue earcons), or open the validated **Text Input Modal** (full cursor movement & paste support).
+- `T`: context-aware preview (auditions the focused agent's voice, plays the focused cue earcon, or plays a live voice check; inside voice/cue pickers press `Ctrl+P` to preview highlighted choices).
+- `R`: rescan CoreAudio output devices and discovered LLM summarizer models.
 
 ## HTTP API
 

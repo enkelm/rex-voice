@@ -19,7 +19,7 @@ import type {
 import { createRuntimeAdapters } from "./runtime-adapters.js";
 import { runVoiceTui } from "./tui.js";
 
-const VERSION = "0.2.0";
+const VERSION = "0.2.1";
 const VALID_MODES = new Set<VoiceMode>(["off", "on", "auto"]);
 const VALID_SUBAGENT_MODES = new Set(["suppress", "cue", "speak"]);
 const VALID_CONDENSE = new Set<CondenseMode>(["auto", "always", "never"]);

@@ -38,7 +38,7 @@ fi
 if [[ -z "${VERSION}" ]] && command -v node >/dev/null 2>&1 && [[ -f "${ROOT_DIR}/package.json" ]]; then
   VERSION="$(node -p "require('${ROOT_DIR}/package.json').version" 2>/dev/null || true)"
 fi
-VERSION="${VERSION:-0.2.0}"
+VERSION="${VERSION:-0.2.1}"
 
 mkdir -p "${OUT_DIR}"
 TMP_BIN="${OUT_BIN}.tmp.$$"

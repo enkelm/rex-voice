@@ -2,6 +2,16 @@
 
 All notable changes to `rex-voice` are documented in this file.
 
+## v0.2.1
+
+Comprehensive `rex-voice ui` TUI overhaul with flicker-free rendering, a categorized Settings workspace, modal pickers and inputs, live SSE updates, and full layout-invariant test coverage.
+
+### Highlights
+
+- **Flicker-free rendering and proper terminal input.** Replaced full-screen `\x1b[2J` clears with DEC Synchronized Output (`\x1b[?2026h`/`l`), `\x1b[H` + per-line `\x1b[K` overwrites, ANSI/grapheme display-width clamping across all viewports, subtle row highlights preserving color hierarchy, bracketed paste, a stateful escape-sequence tokenizer, and a cursor-editable `TextBuffer`. `Esc` now strictly dismisses overlays, search, and thread drill-down rather than exiting the app.
+- **Categorized Settings workspace with progressive disclosure.** Split the flat settings list into five categories (**Routing**, **Voices & TTS**, **Speech-to-Text**, **Summarizer**, and **Alerts (ntfy)**) with a responsive split category rail (`>= 88` cols) or compact sub-tab strip (`< 88` cols), purpose-built controls (switches, segmented selectors, step bars, searchable picker modals, validated text modals), dimmed inactive dependents with reason tags, an anchored bottom description/context Inspector panel, and context-aware `T` voice and earcon previews.
+- **Cleaner Inbox chrome, live SSE updates, and help overlay.** Added a live `GET /events` SSE subscription with polling fallback, a dedicated auto-clearing toast bar that never truncates behind key hints, a pending-prompt alert banner and reply modal, an adaptive detail pane with column headers and scroll indicators, and a `?` keyboard shortcuts overlay.
+
 ## v0.2.0
 
 Modular cross-harness Stop hook and subagent ingestion architecture with configurable subagent policy (`suppress`, `cue`, or `speak`) across Go, TypeScript, CLI, TUI, Web UI, and `.rex-voice.json`.

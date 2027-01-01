@@ -47,7 +47,7 @@ const defaultProtocolVersion = "2024-11-05"
 
 var serverInfo = map[string]string{
 	"name":    "rex-voice",
-	"version": "0.2.0",
+	"version": "0.2.1",
 }
 
 func cueNameStrings() []string {
