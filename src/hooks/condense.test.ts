@@ -480,4 +480,60 @@ describe("stop-hook parsing and execution", () => {
     });
     assert.equal(badRes.spoken, false);
   });
+
+  it("applies project .rex-voice.json condense/style/summarize and omits rawText when persistRawText is false", async () => {
+    const projDir = mkdtempSync(join(tmpdir(), "rex-voice-hook-proj-"));
+    try {
+      writeFileSync(
+        join(projDir, ".rex-voice.json"),
+        JSON.stringify({
+          condense: "auto",
+          style: "alert",
+          summarize: { maxSpokenChars: 90 },
+          persistRawText: false,
+        }),
+        "utf8",
+      );
+
+      const calls: SpeakRequest[] = [];
+      const fakeClient = {
+        async ensureDaemon() {
+          return true;
+        },
+        async speak(req: SpeakRequest): Promise<SpeakResponse> {
+          calls.push(req);
+          return {
+            clip: {
+              id: "clip-proj",
+              createdAt: new Date().toISOString(),
+              agent: req.agent ?? "claude",
+              host: "test",
+              text: req.text,
+              mimeType: "audio/wav",
+              status: "queued",
+            },
+            audioUrl: "http://127.0.0.1:47821/clips/clip-proj/audio",
+          };
+        },
+      };
+
+      const raw =
+        "First sentence explains the release check finished cleanly. Second sentence adds lots of extra deployment details that should be trimmed by the project maxSpokenChars setting.";
+      const res = await runStopHook("claude-stop", {
+        stdinText: JSON.stringify({ session_id: "s-proj", last_assistant_message: raw }),
+        env: { REX_SESSION: "rex-s1", REX_BLOCK: "pane-1" },
+        cwd: projDir,
+        config: defaultConfig("/tmp/rex-voice-unused"),
+        client: fakeClient,
+      });
+
+      assert.equal(res.spoken, true);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0]?.rawText, undefined);
+      assert.equal(calls[0]?.condense, "never");
+      assert.ok((calls[0]?.text.length ?? 0) <= 90);
+    } finally {
+      rmSync(projDir, { recursive: true, force: true });
+    }
+  });
 });

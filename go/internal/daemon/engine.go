@@ -328,10 +328,15 @@ func (e *Engine) checkPresenceAndRouteChange(rex types.RexSpeakerStatus, desktop
 	}
 }
 
-func (e *Engine) resolveEffectiveModeLocked(blockID string) types.VoiceMode {
+func (e *Engine) resolveEffectiveModeLocked(blockID, cwd string) types.VoiceMode {
 	if blockID != "" {
 		if m, ok := e.paneModes[blockID]; ok {
 			return m
+		}
+	}
+	if cwd != "" {
+		if proj := config.LoadProjectConfig(cwd); proj.Mode != "" {
+			return proj.Mode
 		}
 	}
 	return e.mode
@@ -416,9 +421,19 @@ func (e *Engine) speakInternal(ctx context.Context, req types.SpeakRequest, supp
 		}
 		text = strings.Join(parts, " ")
 	}
+	projCfg := config.LoadProjectConfig(req.Cwd)
+	persistRaw := projCfg.PersistRawText == nil || *projCfg.PersistRawText
+	skippedClip := func(t string) types.ClipRecord {
+		c := e.buildSkippedClip(req, source, t)
+		if !persistRaw {
+			c.RawText = ""
+		}
+		return c
+	}
+
 	if text == "" && len(segments) == 0 {
 		return types.SpeakResponse{
-			Clip:    e.buildSkippedClip(req, source, text),
+			Clip:    skippedClip(text),
 			Skipped: true,
 			Reason:  "empty-text",
 		}, nil
@@ -439,7 +454,7 @@ func (e *Engine) speakInternal(ctx context.Context, req types.SpeakRequest, supp
 					}
 				}
 				if clip.ID == "" {
-					clip = e.buildSkippedClip(req, source, text)
+					clip = skippedClip(text)
 				}
 				audioURL := ""
 				if clip.ID != "" {
@@ -460,7 +475,7 @@ func (e *Engine) speakInternal(ctx context.Context, req types.SpeakRequest, supp
 			rec, ok := e.lastMcpByBlock[req.BlockID]
 			e.mu.Unlock()
 			if ok && time.Since(rec.at) < 30*time.Second {
-				clip := e.buildSkippedClip(req, source, text)
+				clip := skippedClip(text)
 				if c := e.Store.Get(rec.clipID); c != nil {
 					clip = *c
 				}
@@ -480,12 +495,12 @@ func (e *Engine) speakInternal(ctx context.Context, req types.SpeakRequest, supp
 
 		// 2. Policy check for Stop hooks.
 		e.mu.Lock()
-		effectiveMode := e.resolveEffectiveModeLocked(req.BlockID)
+		effectiveMode := e.resolveEffectiveModeLocked(req.BlockID, req.Cwd)
 		e.mu.Unlock()
 
 		if effectiveMode == types.ModeOff && !req.ForceSpeak && priority != types.PriorityUrgent {
 			return types.SpeakResponse{
-				Clip:    e.buildSkippedClip(req, source, text),
+				Clip:    skippedClip(text),
 				Skipped: true,
 				Reason:  "mode-off",
 			}, nil
@@ -502,7 +517,7 @@ func (e *Engine) speakInternal(ctx context.Context, req types.SpeakRequest, supp
 			e.checkPresenceAndRouteChange(rex, desktop, route)
 			if !rex.Streaming && !desktopLocal && (e.notifier == nil || !e.notifier.IsConfigured()) {
 				return types.SpeakResponse{
-					Clip:    e.buildSkippedClip(req, source, text),
+					Clip:    skippedClip(text),
 					Skipped: true,
 					Reason:  "rex-speaker-not-streaming",
 				}, nil
@@ -511,14 +526,22 @@ func (e *Engine) speakInternal(ctx context.Context, req types.SpeakRequest, supp
 	}
 
 	// 2b. Optional daemon-side condensing.
+	effectiveCondense := req.Condense
+	if effectiveCondense == "" {
+		effectiveCondense = projCfg.Condense
+	}
+	effectiveStyle := req.Style
+	if effectiveStyle == "" {
+		effectiveStyle = projCfg.Style
+	}
 	rawText := req.RawText
-	if len(segments) == 0 && (req.Condense == types.CondenseAlways || req.Condense == types.CondenseAuto) {
+	if len(segments) == 0 && (effectiveCondense == types.CondenseAlways || effectiveCondense == types.CondenseAuto) {
 		e.mu.Lock()
-		sumCfg := e.cfg.Summarize
+		sumCfg := config.MergeSummarizeConfig(e.cfg.Summarize, projCfg)
 		e.mu.Unlock()
 		condensed := strings.TrimSpace(condense.CondenseForSpeech(ctx, text, sumCfg, condense.Options{
-			Mode:  req.Condense,
-			Style: req.Style,
+			Mode:  effectiveCondense,
+			Style: effectiveStyle,
 		}))
 		if condensed != "" {
 			if rawText == "" && condensed != text {
@@ -527,19 +550,21 @@ func (e *Engine) speakInternal(ctx context.Context, req types.SpeakRequest, supp
 			text = condensed
 		}
 	}
+	if !persistRaw {
+		rawText = ""
+	}
 
 	// 3. Synthesize into persistent archive.
 	id := makeClipID()
 	e.mu.Lock()
-	voice := req.Voice
-	if voice == "" {
-		voice = e.cfg.TTS.AgentVoices[agent]
-	}
-	if voice == "" {
-		voice = e.cfg.TTS.DefaultVoice
-	}
+	voice := config.ResolveVoice(req.Voice, agent, projCfg, e.cfg.TTS)
 	maxClips := e.cfg.Audio.MaxClips
 	e.mu.Unlock()
+
+	effectiveCue := req.Cue
+	if effectiveCue == "" {
+		effectiveCue = projCfg.Cue
+	}
 
 	outputPath := e.Store.ClipAudioPath(id, "wav")
 	kind := req.Kind
@@ -560,7 +585,7 @@ func (e *Engine) speakInternal(ctx context.Context, req types.SpeakRequest, supp
 		}()
 	}
 
-	synthRes, err := e.synthesizeClipAudio(ctx, id, text, agent, req.Cwd, source, kind, voice, req.Cue, segments, outputPath)
+	synthRes, err := e.synthesizeClipAudio(ctx, id, text, agent, req.Cwd, source, kind, voice, effectiveCue, segments, projCfg.Pronunciations, outputPath)
 	if err != nil {
 		failed := types.ClipRecord{
 			ID:         id,
@@ -673,6 +698,7 @@ func (e *Engine) synthesizeClipAudio(
 	voice string,
 	cue types.CueName,
 	segments []types.SpeechSegment,
+	pronunciations map[string]string,
 	outputPath string,
 ) (types.SynthesizeResult, error) {
 	var tempFiles []string
@@ -710,7 +736,8 @@ func (e *Engine) synthesizeClipAudio(
 			if segVoice == "" {
 				segVoice = voice
 			}
-			res, err := e.tts.Synthesize(ctx, seg.Text, types.SynthesizeOptions{Voice: segVoice, OutputPath: segPath})
+			segText := config.ApplyPronunciations(seg.Text, pronunciations)
+			res, err := e.tts.Synthesize(ctx, segText, types.SynthesizeOptions{Voice: segVoice, OutputPath: segPath})
 			if err != nil {
 				return types.SynthesizeResult{}, err
 			}
@@ -756,6 +783,7 @@ func (e *Engine) synthesizeClipAudio(
 	if !skipPrefix {
 		synthText = e.formatSpeechWithSource(agent, cwd, text, source)
 	}
+	synthText = config.ApplyPronunciations(synthText, pronunciations)
 
 	if types.IsValidCueName(string(cue)) {
 		speechTmp := e.Store.ClipAudioPath(id+"-speech", "wav")
@@ -935,7 +963,7 @@ func (e *Engine) drainQueue() {
 		streaming := rex.Streaming
 		e.lastRexStreaming = &streaming
 		route := e.computeActiveRouteLocked(rex, desktop)
-		effectiveMode := e.resolveEffectiveModeLocked(clip.BlockID)
+		effectiveMode := e.resolveEffectiveModeLocked(clip.BlockID, clip.Cwd)
 		muted := e.muted
 		desktopLocal := e.isDesktopActiveForAutoLocked(desktop)
 		preferDevice := e.cfg.Audio.PreferDevice
@@ -1082,7 +1110,7 @@ func (e *Engine) PlayCue(ctx context.Context, req types.CueRequest) (types.CueRe
 	desktop := e.safeGetDesktopPresence(ctx)
 	e.mu.Lock()
 	route := e.computeActiveRouteLocked(rex, desktop)
-	effectiveMode := e.resolveEffectiveModeLocked(req.BlockID)
+	effectiveMode := e.resolveEffectiveModeLocked(req.BlockID, req.Cwd)
 	desktopLocal := e.isDesktopActiveForAutoLocked(desktop)
 	preferDevice := e.cfg.Audio.PreferDevice
 	e.mu.Unlock()
@@ -1258,8 +1286,9 @@ func (e *Engine) Read(ctx context.Context, req types.ReadRequest) (types.ReadRes
 		return types.ReadResponse{}, fmt.Errorf("missing text, filePath, or segments for read-aloud")
 	}
 
+	projCfg := config.LoadProjectConfig(req.Cwd)
 	e.mu.Lock()
-	sumCfg := e.cfg.Summarize
+	sumCfg := config.MergeSummarizeConfig(e.cfg.Summarize, projCfg)
 	e.mu.Unlock()
 
 	chunks := PrepareReadAloudChunks(ctx, rawText, req.Mode, req.Title, 0, sumCfg)
@@ -1316,7 +1345,7 @@ func (e *Engine) Ask(ctx context.Context, req types.AskRequest) (types.AskRespon
 	rex := e.safeGetSpeakerStatus(ctx)
 	desktop := e.safeGetDesktopPresence(ctx)
 	e.mu.Lock()
-	effectiveMode := e.resolveEffectiveModeLocked(req.BlockID)
+	effectiveMode := e.resolveEffectiveModeLocked(req.BlockID, req.Cwd)
 	muted := e.muted
 	desktopLocal := e.isDesktopActiveForAutoLocked(desktop)
 	clipBaseURL := strings.TrimRight(strings.TrimSpace(e.cfg.Ntfy.ClipBaseURL), "/")

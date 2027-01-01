@@ -47,7 +47,7 @@ const defaultProtocolVersion = "2024-11-05"
 
 var serverInfo = map[string]string{
 	"name":    "rex-voice",
-	"version": "0.1.0",
+	"version": "0.1.1",
 }
 
 func cueNameStrings() []string {
@@ -522,6 +522,7 @@ func (s *Server) handleToolCall(ctx context.Context, params map[string]any) map[
 		res, err := s.daemon.PlayCue(ctx, types.CueRequest{
 			Cue:       types.CueName(cue),
 			BlockID:   rexBlock,
+			Cwd:       s.cwd,
 			ForcePlay: fp,
 		})
 		if err != nil {

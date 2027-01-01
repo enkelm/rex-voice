@@ -499,6 +499,7 @@ export class VoiceHttpServer {
         const result = await this.engine.playCue({
           cue: body.cue,
           blockId: typeof body.blockId === "string" ? body.blockId : undefined,
+          cwd: typeof body.cwd === "string" ? body.cwd : undefined,
           forcePlay: typeof body.forcePlay === "boolean" ? body.forcePlay : undefined,
         });
         sendJson(res, 200, result);

@@ -2,6 +2,17 @@
 
 All notable changes to `rex-voice` are documented in this file.
 
+## v0.1.1
+
+Per-project `.rex-voice.json` configuration overrides with parity across both the Go and TypeScript runtimes.
+
+### Highlights
+
+- **Per-project `.rex-voice.json` discovery and caching.** Walks upward from `cwd` and stops at the first `.rex-voice.json` found, `.git` (directory or worktree file), `$HOME`, or filesystem root. Caches parsed configs by file path and `mtime` so edits apply immediately without repeated disk reads, and fails open on missing or malformed files.
+- **Strict security allowlist.** Accepts only safe, non-executing keys (`mode`, `voice`, `agentVoices`, `condense`, `style`, `cue`, `summarize.prompt` / `maxDirectChars` / `maxSpokenChars`, `pronunciations`, and `persistRawText`). Execution, network, credential, and storage keys are ignored.
+- **Full precedence and runtime wiring.** Applies project overrides consistently across `/speak`, playback queue draining, `voice_cue` / `/cue`, `voice_read` / `/read`, `voice_ask` / `/ask`, and all `Stop` hooks (`agy-stop`, `claude-stop`, `codex-stop`, `pi-stop`).
+- **Pronunciation glossary and raw-text privacy.** Applies case-insensitive, token-bounded, longest-key-first pronunciation replacements right before TTS synthesis (for both single text and multi-segment clips) while keeping `rawText` unchanged, and strips `rawText` from archived clips and Stop hook payloads when `persistRawText` is `false`.
+
 ## v0.1.0
 
 Initial public release.

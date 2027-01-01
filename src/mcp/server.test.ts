@@ -489,7 +489,7 @@ describe("VoiceMcpServer", () => {
       // voice_cue
       const r3 = await callTool(12, "voice_cue", { cue: "done", forcePlay: true });
       assert.equal((r3.result as { isError?: boolean }).isError, undefined);
-      assert.deepEqual(cues, [{ cue: "done", blockId: "pane-7", forcePlay: true }]);
+      assert.deepEqual(cues, [{ cue: "done", blockId: "pane-7", cwd: "/tmp/project", forcePlay: true }]);
 
       // voice_cue invalid
       const r3Err = await callTool(13, "voice_cue", { cue: "bogus" });

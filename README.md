@@ -102,6 +102,8 @@ rex-voice config set-summarizer http://127.0.0.1:8000/v1 --model qwen3-8b
 rex-voice config set-stt http://127.0.0.1:8000/v1 --model whisper-1 --language en
 ```
 
+You can also add a `.rex-voice.json` file to any repository to set per-project mode, voices, earcon cues, pronunciation glossaries, safe summarizer prompts, or `persistRawText: false`. See [docs/configuration.md](docs/configuration.md) for the allowlist and precedence rules.
+
 ## Everyday commands
 
 ```bash

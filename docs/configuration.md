@@ -115,6 +115,68 @@ To download a `whisper.cpp` GGML model and automatically set `stt.localModel` in
 2. Enable **Settings > Notifications > Announce Notifications > ntfy** and allow Time-Sensitive notifications so spoken alerts duck background music over AirPods.
 3. Set `ntfy.clipBaseUrl` (or `REX_VOICE_CLIP_BASE_URL`) to a reachable Tailscale or LAN address and bind `host` appropriately if you want `ntfy` notifications to open audio clips directly and `voice_ask` choice buttons to post replies back to `/prompts/:id/respond`.
 
+## Per-project overrides (`.rex-voice.json`)
+
+You can drop a `.rex-voice.json` file in a repository root (or a nested subdirectory) to override voice settings for that project without changing your global `~/.config/rex-voice/config.json`.
+
+### Discovery and live reload
+
+When a request includes a working directory (`cwd`), `rex-voice` walks upward from `cwd` looking for `.rex-voice.json` and stops at the first one found. The walk stops after checking a directory that contains `.git` (either a directory or a worktree `.git` file), at `$HOME` (never crossing above `$HOME` if `cwd` starts inside it), or at the filesystem root.
+
+Loaded files are cached by path and file modification time (`mtime`), so edits take effect immediately without repeated disk reads. Missing, unreadable, or malformed `.rex-voice.json` files fail open and fall back to global defaults so they never block speech or Stop hooks.
+
+### Precedence
+
+- **Mode:** explicit `forceSpeak` or `priority: "urgent"` > pane override (`REX_BLOCK`) > project `.rex-voice.json` `mode` > global `config.json` `mode`.
+- **Voice:** explicit request `voice` > project `agentVoices[agent]` > project `voice` > global `tts.agentVoices[agent]` > global `tts.defaultVoice`.
+- **Condense, style, and cue:** explicit request field > project `.rex-voice.json` > default.
+- **Summarizer:** project `summarize.prompt`, `maxDirectChars`, and `maxSpokenChars` overlay the global summarizer settings.
+
+### Allowed keys
+
+| Key | Type | Description |
+| --- | --- | --- |
+| `mode` | `"off" \| "on" \| "auto"` | Project default voice mode |
+| `voice` | `string` | Project default voice for all agents |
+| `agentVoices` | `Record<string, string>` | Per-agent voice overrides for this project |
+| `condense` | `"auto" \| "always" \| "never"` | Default speech condensing mode |
+| `style` | `"memo" \| "alert" \| "brief" \| "verbatim"` | Default spoken rewrite style |
+| `cue` | `"info" \| "success" \| "warn" \| "error" \| "prompt" \| "done"` | Default earcon prepended before speech |
+| `summarize` | `{ prompt?, maxDirectChars?, maxSpokenChars? }` | Safe summarizer prompt and length overrides |
+| `pronunciations` | `Record<string, string>` | Case-insensitive word/token glossary applied before TTS synthesis (leaves `rawText` unchanged) |
+| `persistRawText` | `boolean` | Set to `false` to strip `rawText` from archived clips and Stop hook payloads |
+
+### Security boundary
+
+Because `.rex-voice.json` can be committed to shared or untrusted repositories, `rex-voice` enforces a strict allowlist and ignores all execution, network, credential, and storage keys. Keys such as `host`, `port`, `dataDir`, `ntfy`, `tts`, `stt`, `apiKey`, `token`, and `summarize.command` / `summarize.url` / `summarize.model` / `summarize.apiKey` / `summarize.timeoutMs` are never read from project files.
+
+### Example
+
+```json
+{
+  "mode": "on",
+  "voice": "fantine",
+  "agentVoices": {
+    "claude": "cosette",
+    "codex": "marius"
+  },
+  "condense": "auto",
+  "style": "memo",
+  "cue": "done",
+  "summarize": {
+    "prompt": "Summarize in two short sentences focused on test and deploy status.",
+    "maxDirectChars": 240,
+    "maxSpokenChars": 320
+  },
+  "pronunciations": {
+    "k8s": "Kubernetes",
+    "kubectl": "kube control",
+    "rex-voice": "rex voice"
+  },
+  "persistRawText": false
+}
+```
+
 ## Launcher overrides
 
 `bin/rex-voice` honors two environment variables when testing alternate builds:

@@ -19,7 +19,7 @@ import type {
 import { createRuntimeAdapters } from "./runtime-adapters.js";
 import { runVoiceTui } from "./tui.js";
 
-const VERSION = "0.1.0";
+const VERSION = "0.1.1";
 const VALID_MODES = new Set<VoiceMode>(["off", "on", "auto"]);
 const VALID_CONDENSE = new Set<CondenseMode>(["auto", "always", "never"]);
 const VALID_STYLES = new Set<SpeakStyle>(["memo", "alert", "brief", "verbatim"]);
@@ -389,6 +389,7 @@ async function main(argv: string[]): Promise<void> {
       const res = await client.playCue({
         cue: cueArg,
         blockId: process.env.REX_BLOCK?.trim() || undefined,
+        cwd: process.cwd(),
         forcePlay: hasFlag(rest, "--force"),
       });
       if (hasFlag(rest, "--json")) {

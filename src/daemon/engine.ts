@@ -7,6 +7,12 @@ import { UNSUPPORTED_PRESENCE } from "../audio/presence.js";
 import { concatWavFiles, type WavConcatItem } from "../audio/wav.js";
 import { saveConfig } from "../config.js";
 import { condenseForSpeech } from "../hooks/condense.js";
+import {
+  applyPronunciations,
+  loadProjectConfig,
+  mergeSummarizeConfig,
+  resolveVoice,
+} from "../project-config.js";
 import type { ClipStore } from "../store/clip-store.js";
 import type {
   ActiveRouteTarget,
@@ -239,9 +245,15 @@ export class VoiceDaemonEngine {
     }
   }
 
-  private resolveEffectiveMode(blockId?: string): VoiceMode {
+  private resolveEffectiveMode(blockId?: string, cwd?: string): VoiceMode {
     if (blockId && this.paneModes[blockId] !== undefined) {
       return this.paneModes[blockId]!;
+    }
+    if (cwd) {
+      const proj = loadProjectConfig(cwd);
+      if (proj.mode) {
+        return proj.mode;
+      }
     }
     return this.mode;
   }
@@ -350,9 +362,19 @@ export class VoiceDaemonEngine {
       text = normalizedSegments.map((seg) => seg.text).join(" ");
     }
 
+    const projCfg = loadProjectConfig(req.cwd);
+    const persistRawText = projCfg.persistRawText !== false;
+    const makeSkippedClip = (t?: string): ClipRecord => {
+      const clip = this.buildSkippedClip(req, source, t);
+      if (!persistRawText) {
+        delete clip.rawText;
+      }
+      return clip;
+    };
+
     if (!text && normalizedSegments.length === 0) {
       return {
-        clip: this.buildSkippedClip(req, source, text),
+        clip: makeSkippedClip(text),
         audioUrl: "",
         skipped: true,
         reason: "empty-text",
@@ -364,7 +386,7 @@ export class VoiceDaemonEngine {
       if (req.turnKey && (this.store.hasTurnSpoken(req.turnKey) || this.inFlightTurns.has(req.turnKey))) {
         const existingId = this.store.getTurnClipId(req.turnKey);
         const existing = existingId ? this.store.get(existingId) : undefined;
-        const clip = existing ?? this.buildSkippedClip(req, source, text);
+        const clip = existing ?? makeSkippedClip(text);
         return {
           clip,
           audioUrl: clip.id ? this.audioUrlFor(clip.id) : "",
@@ -378,7 +400,7 @@ export class VoiceDaemonEngine {
         const recentMcp = this.lastMcpSpeakByBlock.get(req.blockId);
         if (recentMcp && Date.now() - recentMcp.at < 30_000) {
           const existing = this.store.get(recentMcp.clipId);
-          const clip = existing ?? this.buildSkippedClip(req, source, text);
+          const clip = existing ?? makeSkippedClip(text);
           return {
             clip,
             audioUrl: clip.id ? this.audioUrlFor(clip.id) : "",
@@ -392,10 +414,10 @@ export class VoiceDaemonEngine {
 
     // 2. Policy check for hook calls.
     if (source === "hook") {
-      const effectiveMode = this.resolveEffectiveMode(req.blockId);
+      const effectiveMode = this.resolveEffectiveMode(req.blockId, req.cwd);
       if (effectiveMode === "off" && !req.forceSpeak && priority !== "urgent") {
         return {
-          clip: this.buildSkippedClip(req, source, text),
+          clip: makeSkippedClip(text),
           audioUrl: "",
           skipped: true,
           reason: "mode-off",
@@ -412,7 +434,7 @@ export class VoiceDaemonEngine {
         const desktopLocal = this.isDesktopActiveForAuto(desktop);
         if (!rexStatus.streaming && !desktopLocal && !this.notifier.isConfigured()) {
           return {
-            clip: this.buildSkippedClip(req, source, text),
+            clip: makeSkippedClip(text),
             audioUrl: "",
             skipped: true,
             reason: "rex-speaker-not-streaming",
@@ -422,14 +444,17 @@ export class VoiceDaemonEngine {
     }
 
     // 2b. Optional daemon-side condensing for single-text speech.
+    const effectiveCondense = req.condense ?? projCfg.condense;
+    const effectiveStyle = req.style ?? projCfg.style;
     let rawText = req.rawText;
     if (
       normalizedSegments.length === 0 &&
-      (req.condense === "always" || req.condense === "auto")
+      (effectiveCondense === "always" || effectiveCondense === "auto")
     ) {
-      const condensed = await condenseForSpeech(text, this.config.summarize, {
-        mode: req.condense,
-        style: req.style,
+      const mergedSummarize = mergeSummarizeConfig(this.config.summarize, projCfg);
+      const condensed = await condenseForSpeech(text, mergedSummarize, {
+        mode: effectiveCondense,
+        style: effectiveStyle,
       });
       if (condensed.trim()) {
         if (!rawText && condensed !== text) {
@@ -438,10 +463,14 @@ export class VoiceDaemonEngine {
         text = condensed.trim();
       }
     }
+    if (!persistRawText) {
+      rawText = undefined;
+    }
 
     // 3. Synthesize into persistent clip archive.
     const id = this.makeClipId();
-    const voice = req.voice ?? this.config.tts.agentVoices[agent] ?? this.config.tts.defaultVoice;
+    const voice = resolveVoice(req.voice, agent, projCfg, this.config.tts);
+    const effectiveCue = req.cue ?? projCfg.cue;
     const outputPath = this.store.clipAudioPath(id, "wav");
     const kind = req.kind ?? "speech";
     const title = req.title?.trim() || undefined;
@@ -461,8 +490,9 @@ export class VoiceDaemonEngine {
         source,
         kind,
         voice,
-        cue: req.cue,
+        cue: effectiveCue,
         segments: normalizedSegments,
+        pronunciations: projCfg.pronunciations,
         outputPath,
       });
     } catch (err) {
@@ -570,9 +600,22 @@ export class VoiceDaemonEngine {
     voice?: string;
     cue?: SpeakRequest["cue"];
     segments: SpeechSegment[];
+    pronunciations?: Record<string, string>;
     outputPath: string;
   }): Promise<SynthesizeResult> {
-    const { id, text, agent, cwd, source, kind, voice, cue, segments, outputPath } = opts;
+    const {
+      id,
+      text,
+      agent,
+      cwd,
+      source,
+      kind,
+      voice,
+      cue,
+      segments,
+      pronunciations,
+      outputPath,
+    } = opts;
     const tempFiles: string[] = [];
 
     try {
@@ -595,7 +638,8 @@ export class VoiceDaemonEngine {
 
           const segPath = this.store.clipAudioPath(`${id}-seg-${i}`, "wav");
           tempFiles.push(segPath);
-          const segRes = await this.tts.synthesize(seg.text, {
+          const segText = applyPronunciations(seg.text, pronunciations);
+          const segRes = await this.tts.synthesize(segText, {
             voice: seg.voice ?? voice,
             outputPath: segPath,
           });
@@ -637,9 +681,10 @@ export class VoiceDaemonEngine {
       }
 
       const skipSourcePrefix = kind === "briefing" || kind === "read" || kind === "prompt";
-      const synthesisText = skipSourcePrefix
+      const baseSynthesisText = skipSourcePrefix
         ? text
         : this.formatSpeechWithSource(agent, cwd, text, source);
+      const synthesisText = applyPronunciations(baseSynthesisText, pronunciations);
 
       if (cue && isValidCueName(cue)) {
         const speechTempPath = this.store.clipAudioPath(`${id}-speech`, "wav");
@@ -754,7 +799,7 @@ export class VoiceDaemonEngine {
         this.lastRexStreaming = rexStatus.streaming;
         const activeRoute = this.computeActiveRoute(rexStatus, desktop);
         this.checkPresenceAndRouteChange(rexStatus, desktop, activeRoute);
-        const effectiveMode = this.resolveEffectiveMode(clip.blockId);
+        const effectiveMode = this.resolveEffectiveMode(clip.blockId, clip.cwd);
 
         if (this.muted) {
           this.updateClip(clip.id, { status: "unheard", sink: "unheard" });
@@ -918,7 +963,7 @@ export class VoiceDaemonEngine {
     ]);
     const activeRoute = this.computeActiveRoute(rexStatus, desktop);
     this.checkPresenceAndRouteChange(rexStatus, desktop, activeRoute);
-    const effectiveMode = this.resolveEffectiveMode(req.blockId);
+    const effectiveMode = this.resolveEffectiveMode(req.blockId, req.cwd);
 
     let sink: AudioSink = "none";
     let device: string | undefined;
@@ -1079,10 +1124,11 @@ export class VoiceDaemonEngine {
       throw new Error("Missing text, filePath, or segments for read-aloud");
     }
 
+    const projCfg = loadProjectConfig(req.cwd);
     const chunks = await prepareReadAloudChunks(rawText, {
       mode: req.mode,
       title: req.title,
-      summarizeConfig: this.config.summarize,
+      summarizeConfig: mergeSummarizeConfig(this.config.summarize, projCfg),
     });
     if (chunks.length === 0) {
       throw new Error("No readable text content found");
@@ -1138,7 +1184,7 @@ export class VoiceDaemonEngine {
       this.safeGetSpeakerStatus(),
       this.safeGetDesktopPresence(),
     ]);
-    const effectiveMode = this.resolveEffectiveMode(req.blockId);
+    const effectiveMode = this.resolveEffectiveMode(req.blockId, req.cwd);
     const willPlayLive =
       !this.muted &&
       (rexStatus.streaming ||

@@ -71,7 +71,7 @@ type FramingMode = "newline" | "content-length";
 
 const SERVER_INFO = {
   name: "rex-voice",
-  version: "0.1.0",
+  version: "0.1.1",
 };
 
 const DEFAULT_PROTOCOL_VERSION = "2024-11-05";
@@ -711,6 +711,7 @@ export class VoiceMcpServer {
         const response = await this.daemon.playCue({
           cue: args.cue,
           blockId: this.env.REX_BLOCK?.trim() || undefined,
+          cwd: this.cwd,
           forcePlay: typeof args.forcePlay === "boolean" ? args.forcePlay : undefined,
         });
         return {

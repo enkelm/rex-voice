@@ -299,6 +299,43 @@ func readStdinWithTimeout(timeout time.Duration) string {
 	}
 }
 
+func PrepareStopHookSpeakRequest(
+	ctx context.Context,
+	parsed *ParsedHookTurn,
+	cfg types.RexVoiceConfig,
+	cwd, sessionID, blockID string,
+) (types.SpeakRequest, bool) {
+	if parsed == nil {
+		return types.SpeakRequest{}, false
+	}
+	projCfg := config.LoadProjectConfig(cwd)
+	sumCfg := config.MergeSummarizeConfig(cfg.Summarize, projCfg)
+	spoken := condense.CondenseForSpeech(ctx, parsed.RawText, sumCfg, condense.Options{
+		Mode:  projCfg.Condense,
+		Style: projCfg.Style,
+	})
+	if strings.TrimSpace(spoken) == "" {
+		return types.SpeakRequest{}, false
+	}
+
+	rawText := parsed.RawText
+	if projCfg.PersistRawText != nil && !*projCfg.PersistRawText {
+		rawText = ""
+	}
+
+	return types.SpeakRequest{
+		Text:      spoken,
+		RawText:   rawText,
+		Agent:     parsed.Agent,
+		Source:    types.SourceHook,
+		Condense:  types.CondenseNever,
+		TurnKey:   parsed.TurnKey,
+		SessionID: sessionID,
+		BlockID:   blockID,
+		Cwd:       cwd,
+	}, true
+}
+
 func RunStopHook(ctx context.Context, kind StopHookKind) {
 	if audio.IsWorkerPaneEnv(os.Getenv) {
 		return
@@ -310,8 +347,16 @@ func RunStopHook(ctx context.Context, kind StopHookKind) {
 	}
 
 	cfg := config.Load("")
-	spoken := condense.CondenseForSpeech(ctx, parsed.RawText, cfg.Summarize, condense.Options{})
-	if strings.TrimSpace(spoken) == "" {
+	cwd, _ := os.Getwd()
+	req, ok := PrepareStopHookSpeakRequest(
+		ctx,
+		parsed,
+		cfg,
+		cwd,
+		strings.TrimSpace(os.Getenv("REX_SESSION")),
+		strings.TrimSpace(os.Getenv("REX_BLOCK")),
+	)
+	if !ok {
 		return
 	}
 
@@ -319,17 +364,7 @@ func RunStopHook(ctx context.Context, kind StopHookKind) {
 	if !client.EnsureDaemon(ctx, 3*time.Second) {
 		return
 	}
-	cwd, _ := os.Getwd()
 	sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, _ = client.Speak(sctx, types.SpeakRequest{
-		Text:      spoken,
-		RawText:   parsed.RawText,
-		Agent:     parsed.Agent,
-		Source:    types.SourceHook,
-		TurnKey:   parsed.TurnKey,
-		SessionID: strings.TrimSpace(os.Getenv("REX_SESSION")),
-		BlockID:   strings.TrimSpace(os.Getenv("REX_BLOCK")),
-		Cwd:       cwd,
-	})
+	_, _ = client.Speak(sctx, req)
 }

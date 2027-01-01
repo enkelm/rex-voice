@@ -1220,4 +1220,122 @@ describe("VoiceHttpServer", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("applies per-project .rex-voice.json overrides for mode, voices, cue, pronunciations, and persistRawText", async () => {
+    const h = makeHarness({ mode: "auto" });
+    const projRoot = mkdtempSync(join(tmpdir(), "rex-voice-proj-e2e-"));
+    const projSub = join(projRoot, "packages", "api");
+    mkdirSync(projSub, { recursive: true });
+    mkdirSync(join(projRoot, ".git"), { recursive: true });
+    writeFileSync(
+      join(projRoot, ".rex-voice.json"),
+      JSON.stringify({
+        mode: "on",
+        voice: "fantine",
+        agentVoices: { claude: "cosette" },
+        cue: "done",
+        pronunciations: { k8s: "Kubernetes", "rex-voice": "rex voice" },
+        persistRawText: false,
+      }),
+      "utf8",
+    );
+
+    try {
+      h.config.audio.announceSource = "never";
+      h.rexProbe.status.streaming = false;
+      h.tts.payloadBytes = makeSilentWav(100, 24_000);
+
+      // 1. Project mode=on overrides global auto+away; voice uses agentVoices[claude];
+      //    cue=done is prepended (merged WAV > 100ms); pronunciations applied; rawText stripped.
+      const res = await h.engine.speak({
+        text: "Deployed rex-voice to k8s.",
+        rawText: "SECRET RAW PROMPT TEXT",
+        agent: "claude",
+        source: "hook",
+        cwd: projSub,
+      });
+      await h.engine.waitForIdle();
+
+      const stored = h.store.get(res.clip.id);
+      assert.equal(stored?.status, "played");
+      assert.equal(stored?.sink, "local");
+      assert.equal(stored?.voice, "cosette");
+      assert.equal(stored?.rawText, undefined);
+      assert.ok((stored?.durationMs ?? 0) > 100, "project cue=done should be concatenated");
+      assert.equal(h.tts.synthCalls.at(-1)?.text, "Deployed rex voice to Kubernetes.");
+      assert.equal(h.tts.synthCalls.at(-1)?.voice, "cosette");
+
+      // 2. Project default voice applies for agents not in project agentVoices; segments get pronunciations.
+      const segRes = await h.engine.speak({
+        text: "",
+        agent: "codex",
+        source: "mcp",
+        cwd: projSub,
+        autoplay: false,
+        segments: [{ text: "Checking k8s cluster." }],
+      });
+      assert.equal(segRes.clip.voice, "fantine");
+      assert.equal(h.tts.synthCalls.at(-1)?.text, "Checking Kubernetes cluster.");
+      assert.equal(h.tts.synthCalls.at(-1)?.voice, "fantine");
+
+      // 3. Pane override beats project mode; forceSpeak beats pane override.
+      h.engine.setMode("off", "pane-quiet");
+      const skipped = await h.engine.speak({
+        text: "Should skip",
+        agent: "claude",
+        source: "hook",
+        blockId: "pane-quiet",
+        cwd: projSub,
+      });
+      assert.equal(skipped.skipped, true);
+      assert.equal(skipped.reason, "mode-off");
+
+      const forced = await h.engine.speak({
+        text: "Must play",
+        agent: "claude",
+        source: "hook",
+        blockId: "pane-quiet",
+        cwd: projSub,
+        forceSpeak: true,
+      });
+      await h.engine.waitForIdle();
+      assert.equal(forced.skipped, undefined);
+      assert.equal(h.store.get(forced.clip.id)?.sink, "local");
+
+      // 4. playCue honors project mode=on and pane override beats it.
+      const cueOk = await h.engine.playCue({ cue: "info", cwd: projSub });
+      assert.equal(cueOk.played, true);
+      assert.equal(cueOk.sink, "local");
+
+      const cueBlocked = await h.engine.playCue({
+        cue: "info",
+        blockId: "pane-quiet",
+        cwd: projSub,
+      });
+      assert.equal(cueBlocked.played, false);
+      assert.equal(cueBlocked.reason, "mode-off");
+
+      // 5. Failed clip also strips rawText when persistRawText=false.
+      const origSynth = h.tts.synthesize.bind(h.tts);
+      h.tts.synthesize = async () => {
+        throw new Error("synth boom");
+      };
+      await assert.rejects(() =>
+        h.engine.speak({
+          text: "Will fail",
+          rawText: "DO NOT PERSIST",
+          agent: "claude",
+          source: "mcp",
+          cwd: projSub,
+        }),
+      );
+      h.tts.synthesize = origSynth;
+      const failed = h.store.list({ status: "failed" });
+      assert.equal(failed.length, 1);
+      assert.equal(failed[0]?.rawText, undefined);
+    } finally {
+      await h.cleanup();
+      rmSync(projRoot, { recursive: true, force: true });
+    }
+  });
 });

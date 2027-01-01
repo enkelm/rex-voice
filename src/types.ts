@@ -352,6 +352,7 @@ export interface NotifierAdapter {
 export interface CueRequest {
   cue: CueName;
   blockId?: string;
+  cwd?: string;
   forcePlay?: boolean;
 }
 

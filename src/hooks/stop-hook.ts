@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { loadConfig } from "../config.js";
 import { VoiceDaemonClient } from "../daemon/client.js";
+import { loadProjectConfig, mergeSummarizeConfig } from "../project-config.js";
 import type { RexVoiceConfig, SpeakRequest, SpeakResponse } from "../types.js";
 import { condenseForSpeech } from "./condense.js";
 
@@ -397,8 +398,14 @@ export async function runStopHook(
       return { spoken: false, reason: "no-assistant-text" };
     }
 
+    const cwd = opts.cwd ?? process.cwd();
     const config = opts.config ?? loadConfig();
-    const spokenText = await condenseForSpeech(parsed.rawText, config.summarize);
+    const projectConfig = loadProjectConfig(cwd);
+    const summarizeConfig = mergeSummarizeConfig(config.summarize, projectConfig);
+    const spokenText = await condenseForSpeech(parsed.rawText, summarizeConfig, {
+      mode: projectConfig.condense,
+      style: projectConfig.style,
+    });
     if (!spokenText) {
       return { spoken: false, reason: "empty-condensed-text" };
     }
@@ -409,16 +416,19 @@ export async function runStopHook(
       return { spoken: false, reason: "daemon-unreachable" };
     }
 
+    const rawText = projectConfig.persistRawText === false ? undefined : parsed.rawText;
+
     const response = await client.speak(
       {
         text: spokenText,
-        rawText: parsed.rawText,
+        ...(rawText !== undefined ? { rawText } : {}),
         agent: parsed.agent,
         source: "hook",
+        condense: "never",
         turnKey: parsed.turnKey,
         sessionId: env.REX_SESSION?.trim() || undefined,
         blockId: env.REX_BLOCK?.trim() || undefined,
-        cwd: opts.cwd ?? process.cwd(),
+        cwd,
       },
       10_000,
     );

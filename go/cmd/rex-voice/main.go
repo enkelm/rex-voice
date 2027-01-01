@@ -26,7 +26,7 @@ import (
 	"github.com/enkelm/rex-voice/internal/types"
 )
 
-var version = "0.1.0"
+var version = "0.1.1"
 
 func printHelp() {
 	fmt.Printf(`rex-voice v%s - local voice output daemon, MCP server, and SQLite clip archive
@@ -330,9 +330,11 @@ func run(argv []string) int {
 			fmt.Fprintln(os.Stderr, "Failed to start rex-voice daemon")
 			return 1
 		}
+		cwd, _ := os.Getwd()
 		res, err := client.PlayCue(ctx, types.CueRequest{
 			Cue:       types.CueName(pos[0]),
 			BlockID:   strings.TrimSpace(os.Getenv("REX_BLOCK")),
+			Cwd:       cwd,
 			ForcePlay: hasFlag(rest, "--force"),
 		})
 		if err != nil {

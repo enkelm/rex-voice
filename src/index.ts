@@ -1,5 +1,6 @@
 export * from "./types.js";
 export * from "./config.js";
+export * from "./project-config.js";
 export { ClipStore, type ClipListFilter } from "./store/clip-store.js";
 export {
   AudioPlayer,

@@ -553,6 +553,7 @@ type NotifierAdapter interface {
 type CueRequest struct {
 	Cue       CueName `json:"cue"`
 	BlockID   string  `json:"blockId,omitempty"`
+	Cwd       string  `json:"cwd,omitempty"`
 	ForcePlay bool    `json:"forcePlay,omitempty"`
 }
 
