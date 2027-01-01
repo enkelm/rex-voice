@@ -334,3 +334,24 @@ func (c *Client) Catchup(ctx context.Context) (map[string]any, error) {
 func (c *Client) Shutdown(ctx context.Context) error {
 	return c.requestJSON(ctx, http.MethodPost, "/shutdown", nil, 5*time.Second, nil)
 }
+
+func (c *Client) RestartDaemon(ctx context.Context, timeout time.Duration) bool {
+	if timeout <= 0 {
+		timeout = defaultSpawnTimeout
+	}
+	if before := c.Health(ctx, 800*time.Millisecond); before != nil {
+		_ = c.Shutdown(ctx)
+		stopDeadline := time.Now().Add(timeout)
+		for time.Now().Before(stopDeadline) {
+			cur := c.Health(ctx, 400*time.Millisecond)
+			if cur == nil || cur.PID != before.PID {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if cur := c.Health(ctx, 400*time.Millisecond); cur != nil && cur.PID == before.PID {
+			return false
+		}
+	}
+	return c.EnsureDaemon(ctx, timeout)
+}

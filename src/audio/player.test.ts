@@ -105,7 +105,10 @@ test("AudioPlayer plays short silent WAV cleanly via native player", async (t) =
 
     const player = new AudioPlayer();
     assert.equal(player.isPlaying(), false);
-    await player.play(wavPath, preferredDevice ? { device: preferredDevice } : undefined);
+    await player.play(
+      wavPath,
+      preferredDevice ? { device: preferredDevice, duckLevel: 0.25 } : { duckLevel: 0.25 },
+    );
     assert.equal(player.isPlaying(), false);
   } finally {
     await rm(dir, { recursive: true, force: true });

@@ -26,7 +26,7 @@ import (
 	"github.com/enkelm/rex-voice/internal/types"
 )
 
-var version = "0.1.2"
+var version = "0.1.3"
 
 func printHelp() {
 	fmt.Printf(`rex-voice v%s - local voice output daemon, MCP server, and SQLite clip archive
@@ -46,7 +46,7 @@ Usage:
   rex-voice status [--json]
   rex-voice mcp
   rex-voice hook <agy-stop|claude-stop|codex-stop|pi-stop>
-  rex-voice daemon <run|start|stop|status>
+  rex-voice daemon <run|start|stop|restart|status>
   rex-voice config [show|path|init|set-ntfy <topic> [--server <url>] [--token <tok>]|set-mode <off|on|auto>|set-summarizer <url> --model <model> [--api-key <key>] [--timeout <ms>]|clear-summarizer|set-stt <url> [--model <model>] [--api-key <key>] [--language <code>]|clear-stt]
   rex-voice setup
 `, version)
@@ -225,6 +225,17 @@ func run(argv []string) int {
 				fmt.Println("rex-voice daemon is not running")
 			} else {
 				fmt.Println("rex-voice daemon stopped")
+			}
+			return 0
+		case "restart":
+			if !client.RestartDaemon(ctx, 5*time.Second) {
+				fmt.Fprintln(os.Stderr, "Failed to restart rex-voice daemon")
+				return 1
+			}
+			if h := client.Health(ctx, 2*time.Second); h != nil {
+				fmt.Printf("rex-voice daemon restarted on %s (pid %d, mode %s)\n", client.BaseURL, h.PID, h.Mode)
+			} else {
+				fmt.Printf("rex-voice daemon restarted on %s\n", client.BaseURL)
 			}
 			return 0
 		case "status":

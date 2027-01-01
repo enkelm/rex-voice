@@ -61,6 +61,7 @@ func (f *fakeTTS) lastCall() synthCall {
 type fakePlayer struct {
 	mu      sync.Mutex
 	played  []string
+	opts    []types.AudioPlayOptions
 	playing bool
 }
 
@@ -70,11 +71,21 @@ func (f *fakePlayer) IsPlaying() bool {
 	return f.playing
 }
 func (f *fakePlayer) Stop() {}
-func (f *fakePlayer) Play(_ context.Context, p string, _ types.AudioPlayOptions) error {
+func (f *fakePlayer) Play(_ context.Context, p string, opts types.AudioPlayOptions) error {
 	f.mu.Lock()
 	f.played = append(f.played, p)
+	f.opts = append(f.opts, opts)
 	f.mu.Unlock()
 	return nil
+}
+
+func (f *fakePlayer) lastOpts() types.AudioPlayOptions {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.opts) == 0 {
+		return types.AudioPlayOptions{}
+	}
+	return f.opts[len(f.opts)-1]
 }
 
 type fakeRexProbe struct{ streaming bool }
@@ -375,5 +386,77 @@ func TestDaemonProjectConfigOverrides(t *testing.T) {
 	failedClips := st.List(store.ClipListFilter{Statuses: []types.ClipStatus{types.StatusFailed}})
 	if len(failedClips) == 0 || failedClips[0].RawText != "" {
 		t.Fatalf("expected failed clip to have empty rawText, got %+v", failedClips)
+	}
+}
+
+func TestDuckOtherAudioRoutingAndConfig(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	cfg := config.Default(dir)
+	cfg.Mode = types.ModeOn
+	player := &fakePlayer{}
+	rexProbe := &fakeRexProbe{streaming: false}
+	eng := NewEngine(EngineDeps{
+		ConfigPtr:     &cfg,
+		Store:         st,
+		TTS:           &fakeTTS{},
+		Player:        player,
+		RexProbe:      rexProbe,
+		PresenceProbe: fakePresence{active: true},
+		Notifier:      &fakeNotifier{},
+	})
+	defer eng.Shutdown(context.Background())
+
+	ctx := context.Background()
+
+	// 1. Default local playback passes duckLevel 0.25.
+	if _, err := eng.Speak(ctx, types.SpeakRequest{Text: "Local default duck", Agent: "claude", Source: types.SourceMCP}); err != nil {
+		t.Fatal(err)
+	}
+	eng.WaitForIdle()
+	if got := player.lastOpts(); got.DuckLevel == nil || *got.DuckLevel != 0.25 {
+		t.Fatalf("expected default duckLevel 0.25, got %+v", got.DuckLevel)
+	}
+
+	// 2. Updating duckLevel via UpdateConfig applies immediately.
+	eng.UpdateConfig(types.ConfigUpdatePatch{
+		Audio: &types.AudioConfigPatch{DuckLevel: types.Float64Ptr(0.1)},
+	})
+	if _, err := eng.Speak(ctx, types.SpeakRequest{Text: "Local strong duck", Agent: "claude", Source: types.SourceMCP}); err != nil {
+		t.Fatal(err)
+	}
+	eng.WaitForIdle()
+	if got := player.lastOpts(); got.DuckLevel == nil || *got.DuckLevel != 0.1 {
+		t.Fatalf("expected updated duckLevel 0.1, got %+v", got.DuckLevel)
+	}
+
+	// 3. Disabling duckOtherAudio omits duckLevel.
+	eng.UpdateConfig(types.ConfigUpdatePatch{
+		Audio: &types.AudioConfigPatch{DuckOtherAudio: types.BoolPtr(false)},
+	})
+	if _, err := eng.Speak(ctx, types.SpeakRequest{Text: "Local no duck", Agent: "claude", Source: types.SourceMCP}); err != nil {
+		t.Fatal(err)
+	}
+	eng.WaitForIdle()
+	if got := player.lastOpts(); got.DuckLevel != nil {
+		t.Fatalf("expected nil duckLevel when disabled, got %v", *got.DuckLevel)
+	}
+
+	// 4. Rex Speaker playback omits duckLevel even when duckOtherAudio is true.
+	eng.UpdateConfig(types.ConfigUpdatePatch{
+		Audio: &types.AudioConfigPatch{DuckOtherAudio: types.BoolPtr(true), DuckLevel: types.Float64Ptr(0.2)},
+	})
+	rexProbe.streaming = true
+	if _, err := eng.Speak(ctx, types.SpeakRequest{Text: "Remote no duck", Agent: "claude", Source: types.SourceMCP}); err != nil {
+		t.Fatal(err)
+	}
+	eng.WaitForIdle()
+	if got := player.lastOpts(); got.Device != "Rex Speaker" || got.DuckLevel != nil {
+		t.Fatalf("expected Rex Speaker without ducking, got device=%q duckLevel=%v", got.Device, got.DuckLevel)
 	}
 }

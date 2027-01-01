@@ -130,3 +130,37 @@ func TestIsWorkerPaneEnv(t *testing.T) {
 		t.Fatalf("expected invalid run ID not to bypass suppression")
 	}
 }
+
+func TestPlayerResolveCommandDuckArgs(t *testing.T) {
+	dir := t.TempDir()
+	fakeBin := filepath.Join(dir, "rex-voice-play")
+	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := NewPlayer(PlayerOptions{NativePlayerBin: fakeBin})
+
+	bin, args := p.resolveCommand("/tmp/clip.wav", "AirPods", types.Float64Ptr(0.25))
+	if bin != fakeBin {
+		// On non-darwin platforms resolveCommand falls back to ffplay; skip assertion there.
+		return
+	}
+	want := []string{"--device", "AirPods", "--duck", "0.25", "/tmp/clip.wav"}
+	if len(args) != len(want) {
+		t.Fatalf("args = %v, want %v", args, want)
+	}
+	for i := range want {
+		if args[i] != want[i] {
+			t.Fatalf("args[%d] = %q, want %q (full: %v)", i, args[i], want[i], args)
+		}
+	}
+
+	// Level 1.0 or nil omits --duck.
+	_, argsFull := p.resolveCommand("/tmp/clip.wav", "", types.Float64Ptr(1.0))
+	if len(argsFull) != 1 || argsFull[0] != "/tmp/clip.wav" {
+		t.Fatalf("expected --duck omitted for 1.0, got %v", argsFull)
+	}
+	_, argsNil := p.resolveCommand("/tmp/clip.wav", "", nil)
+	if len(argsNil) != 1 || argsNil[0] != "/tmp/clip.wav" {
+		t.Fatalf("expected --duck omitted for nil, got %v", argsNil)
+	}
+}

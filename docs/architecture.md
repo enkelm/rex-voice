@@ -19,7 +19,7 @@
       on-demand  ▼              ▼  single-sink routing
   ┌───────────────────┐  ┌─────────────────────────────────────┐
   │ Local TTS / STT   │  │ 1. Rex Speaker (remote iOS/iPadOS)  │
-  │ • Pocket TTS      │  │ 2. Local CoreAudio (mixes w/ music) │
+  │ • Pocket TTS      │  │ 2. Local CoreAudio (ducks other apps)│
   │ • Kokoro / HTTP   │  │ 3. Unheard archive + ntfy.sh push   │
   │ • macOS say       │  │    (ducks Spotify via iOS AirPods)  │
   │ • whisper.cpp/HTTP│  └─────────────────────────────────────┘
@@ -32,7 +32,7 @@ The repository builds three small components coordinated by the `bin/rex-voice` 
 
 1. **Go daemon and CLI (`go/` -> `bin/rex-voice-go`).** Handles `daemon`, `mcp`, `hook`, and all non-TUI CLI commands with fast startup and a SQLite clip store (`clips.db`, with automatic one-time migration from legacy `clips.json`).
 2. **TypeScript runtime and TUI (`src/` -> `dist/`).** Powers the interactive Voice Inbox TUI (`rex-voice ui`), exports the Node library (`dist/index.js`), and serves as a full fallback daemon/CLI when Go is not installed.
-3. **macOS CoreAudio helper (`native/rex-voice-play.swift` -> `bin/rex-voice-play`).** Targets `"Rex Speaker"` or any named CoreAudio output device through `AVAudioEngine` without changing the macOS system output device, and reports active microphone state and desktop display presence.
+3. **macOS CoreAudio helper (`native/rex-voice-play.swift` -> `bin/rex-voice-play`).** Targets `"Rex Speaker"` or any named CoreAudio output device through `AVAudioEngine` without changing the macOS system output device, ducks other apps' audio on the active output device during local speech playback, and reports active microphone state and desktop display presence.
 
 ## Single-sink routing
 

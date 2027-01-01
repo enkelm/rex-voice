@@ -895,9 +895,14 @@ export class VoiceDaemonEngine {
     this.currentAbortController = abortController;
 
     let finishedClip: ClipRecord = playingClip;
+    const duckLevel =
+      sink === "local" && this.config.audio.duckOtherAudio !== false
+        ? (this.config.audio.duckLevel ?? 0.25)
+        : undefined;
     try {
       await this.player.play(clip.audioPath!, {
         device,
+        ...(duckLevel !== undefined ? { duckLevel } : {}),
         signal: abortController.signal,
       });
       finishedClip = this.store.update(clip.id, { status: "played", sink }) ?? playingClip;
@@ -1435,6 +1440,12 @@ export class VoiceDaemonEngine {
       if (typeof a.suppressDuringMicUse === "boolean") {
         this.config.audio.suppressDuringMicUse = a.suppressDuringMicUse;
         routeMayHaveChanged = true;
+      }
+      if (typeof a.duckOtherAudio === "boolean") {
+        this.config.audio.duckOtherAudio = a.duckOtherAudio;
+      }
+      if (typeof a.duckLevel === "number" && Number.isFinite(a.duckLevel) && a.duckLevel >= 0 && a.duckLevel <= 1) {
+        this.config.audio.duckLevel = a.duckLevel;
       }
     }
 

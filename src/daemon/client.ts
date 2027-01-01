@@ -410,4 +410,29 @@ export class VoiceDaemonClient {
   async shutdown(): Promise<{ ok: boolean }> {
     return this.requestJson("/shutdown", { method: "POST" });
   }
+
+  async restartDaemon(opts: EnsureDaemonOptions = {}): Promise<boolean> {
+    const timeoutMs = opts.timeoutMs ?? DEFAULT_SPAWN_TIMEOUT_MS;
+    const before = await this.health(800);
+    if (before) {
+      try {
+        await this.shutdown();
+      } catch {
+        // Daemon may have already exited.
+      }
+      const stopDeadline = Date.now() + timeoutMs;
+      while (Date.now() < stopDeadline) {
+        const current = await this.health(400);
+        if (!current || current.pid !== before.pid) {
+          break;
+        }
+        await sleep(50);
+      }
+      const stillRunning = await this.health(400);
+      if (stillRunning && stillRunning.pid === before.pid) {
+        return false;
+      }
+    }
+    return this.ensureDaemon(opts);
+  }
 }

@@ -70,6 +70,8 @@ export function defaultConfig(dataDir = defaultDataDir()): RexVoiceConfig {
       desktopPresenceInAuto: process.env.REX_VOICE_DESKTOP_PRESENCE !== "0",
       desktopIdleThresholdSec: Number(process.env.REX_VOICE_DESKTOP_IDLE_SEC || 300),
       suppressDuringMicUse: process.env.REX_VOICE_SUPPRESS_DURING_MIC !== "0",
+      duckOtherAudio: process.env.REX_VOICE_DUCK_OTHER_AUDIO !== "0",
+      duckLevel: parseDuckLevel(process.env.REX_VOICE_DUCK_LEVEL, 0.25),
     },
     summarize: {
       maxDirectChars: 320,
@@ -89,6 +91,13 @@ export function defaultConfig(dataDir = defaultDataDir()): RexVoiceConfig {
 function parseMode(value?: string): VoiceMode | undefined {
   if (value === "off" || value === "on" || value === "auto") return value;
   return undefined;
+}
+
+function parseDuckLevel(value: string | undefined, fallback: number): number {
+  if (!value?.trim()) return fallback;
+  const parsed = Number.parseFloat(value.trim());
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) return fallback;
+  return parsed;
 }
 
 export function loadConfig(configPath = defaultConfigPath()): RexVoiceConfig {

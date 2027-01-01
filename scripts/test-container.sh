@@ -63,8 +63,8 @@ tar \
 
     echo "==> [container] Verifying installed binary from /tmp"
     cd /tmp
-    test "$(rex-voice --version)" = "0.1.2"
-    test "$(REX_VOICE_GO_BIN=/nonexistent rex-voice --version)" = "0.1.2"
+    test "$(rex-voice --version)" = "0.1.3"
+    test "$(REX_VOICE_GO_BIN=/nonexistent rex-voice --version)" = "0.1.3"
     rex-voice setup >/dev/null
 
     echo "==> [container] Starting daemon and synthesizing real Pocket TTS clip"

@@ -51,6 +51,8 @@ You can also edit mode, output device, TTS backend/voices, presence settings, an
 | `REX_VOICE_DESKTOP_PRESENCE` | `1` | Set to `0` to disable macOS desktop presence routing in `auto` mode |
 | `REX_VOICE_DESKTOP_IDLE_SEC` | `300` | HID idle threshold in seconds before treating desktop as away |
 | `REX_VOICE_SUPPRESS_DURING_MIC` | `1` | Set to `0` to allow local speaker playback while a microphone is active |
+| `REX_VOICE_DUCK_OTHER_AUDIO` | `1` | Set to `0` to disable lowering other apps' audio on macOS while speaking locally |
+| `REX_VOICE_DUCK_LEVEL` | `0.25` | Target volume multiplier (`0.0` to `1.0`) for other macOS apps while speaking (`0.0` mutes them) |
 
 ### Text-to-speech (TTS)
 

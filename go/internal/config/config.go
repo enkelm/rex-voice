@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -63,6 +64,18 @@ func envOptInt(key string) *int {
 	return &n
 }
 
+func envDuckLevel(key string, fallback float64) float64 {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > 1 {
+		return fallback
+	}
+	return f
+}
+
 func Default(dataDir string) types.RexVoiceConfig {
 	if dataDir == "" {
 		dataDir = DefaultDataDir()
@@ -74,6 +87,8 @@ func Default(dataDir string) types.RexVoiceConfig {
 
 	desktopPresence := os.Getenv("REX_VOICE_DESKTOP_PRESENCE") != "0"
 	suppressDuringMic := os.Getenv("REX_VOICE_SUPPRESS_DURING_MIC") != "0"
+	duckOtherAudio := os.Getenv("REX_VOICE_DUCK_OTHER_AUDIO") != "0"
+	duckLevel := envDuckLevel("REX_VOICE_DUCK_LEVEL", 0.25)
 
 	return types.RexVoiceConfig{
 		Host:       envString("REX_VOICE_HOST", "127.0.0.1"),
@@ -127,6 +142,8 @@ func Default(dataDir string) types.RexVoiceConfig {
 			DesktopPresenceInAuto:   &desktopPresence,
 			DesktopIdleThresholdSec: envInt("REX_VOICE_DESKTOP_IDLE_SEC", 300),
 			SuppressDuringMicUse:    &suppressDuringMic,
+			DuckOtherAudio:          &duckOtherAudio,
+			DuckLevel:               &duckLevel,
 		},
 		Summarize: types.SummarizeConfig{
 			MaxDirectChars: 320,
@@ -196,6 +213,12 @@ func Load(configPath string) types.RexVoiceConfig {
 	if cfg.Audio.SuppressDuringMicUse == nil {
 		cfg.Audio.SuppressDuringMicUse = base.Audio.SuppressDuringMicUse
 	}
+	if cfg.Audio.DuckOtherAudio == nil {
+		cfg.Audio.DuckOtherAudio = base.Audio.DuckOtherAudio
+	}
+	if cfg.Audio.DuckLevel == nil || math.IsNaN(*cfg.Audio.DuckLevel) || math.IsInf(*cfg.Audio.DuckLevel, 0) || *cfg.Audio.DuckLevel < 0 || *cfg.Audio.DuckLevel > 1 {
+		cfg.Audio.DuckLevel = base.Audio.DuckLevel
+	}
 	if cfg.Audio.DesktopIdleThresholdSec <= 0 {
 		cfg.Audio.DesktopIdleThresholdSec = base.Audio.DesktopIdleThresholdSec
 	}
@@ -250,6 +273,18 @@ func Load(configPath string) types.RexVoiceConfig {
 	if v := os.Getenv("REX_VOICE_SUPPRESS_DURING_MIC"); v == "0" {
 		f := false
 		cfg.Audio.SuppressDuringMicUse = &f
+	}
+	if v := os.Getenv("REX_VOICE_DUCK_OTHER_AUDIO"); v == "0" {
+		f := false
+		cfg.Audio.DuckOtherAudio = &f
+	} else if v == "1" {
+		t := true
+		cfg.Audio.DuckOtherAudio = &t
+	}
+	if v := strings.TrimSpace(os.Getenv("REX_VOICE_DUCK_LEVEL")); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f >= 0 && f <= 1 {
+			cfg.Audio.DuckLevel = &f
+		}
 	}
 	return cfg
 }

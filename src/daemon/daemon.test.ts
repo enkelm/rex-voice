@@ -76,7 +76,7 @@ class FakePlayer implements AudioPlayerAdapter {
   playDelayMs = 25;
   activeCount = 0;
   maxConcurrent = 0;
-  played: Array<{ audioPath: string; device?: string }> = [];
+  played: Array<{ audioPath: string; device?: string; duckLevel?: number }> = [];
   stoppedCount = 0;
 
   async play(audioPath: string, opts?: AudioPlayOptions): Promise<void> {
@@ -84,7 +84,7 @@ class FakePlayer implements AudioPlayerAdapter {
     if (this.activeCount > this.maxConcurrent) {
       this.maxConcurrent = this.activeCount;
     }
-    this.played.push({ audioPath, device: opts?.device });
+    this.played.push({ audioPath, device: opts?.device, duckLevel: opts?.duckLevel });
 
     try {
       await new Promise<void>((resolve, reject) => {
@@ -1336,6 +1336,38 @@ describe("VoiceHttpServer", () => {
     } finally {
       await h.cleanup();
       rmSync(projRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("ducks other audio on local playback only and honors config updates", async () => {
+    const h = makeHarness({ mode: "on" });
+    try {
+      // 1. Default local playback passes duckLevel 0.25.
+      await h.engine.speak({ text: "Local speech default duck", agent: "claude", source: "mcp" });
+      await h.engine.waitForIdle();
+      assert.equal(h.player.played.at(-1)?.duckLevel, 0.25);
+
+      // 2. Custom duckLevel via updateConfig.
+      h.engine.updateConfig({ audio: { duckLevel: 0.1 } });
+      await h.engine.speak({ text: "Local speech strong duck", agent: "claude", source: "mcp" });
+      await h.engine.waitForIdle();
+      assert.equal(h.player.played.at(-1)?.duckLevel, 0.1);
+
+      // 3. Disabling duckOtherAudio omits duckLevel.
+      h.engine.updateConfig({ audio: { duckOtherAudio: false } });
+      await h.engine.speak({ text: "Local speech no duck", agent: "claude", source: "mcp" });
+      await h.engine.waitForIdle();
+      assert.equal(h.player.played.at(-1)?.duckLevel, undefined);
+
+      // 4. Rex Speaker playback never passes duckLevel even when duckOtherAudio is true.
+      h.engine.updateConfig({ audio: { duckOtherAudio: true, duckLevel: 0.2 } });
+      h.rexProbe.status.streaming = true;
+      await h.engine.speak({ text: "Remote speech no duck", agent: "claude", source: "mcp" });
+      await h.engine.waitForIdle();
+      assert.equal(h.player.played.at(-1)?.device, "Rex Speaker");
+      assert.equal(h.player.played.at(-1)?.duckLevel, undefined);
+    } finally {
+      await h.cleanup();
     }
   });
 });

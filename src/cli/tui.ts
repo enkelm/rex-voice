@@ -43,6 +43,7 @@ const ANNOUNCE_MODES: readonly ("on-change" | "always" | "never")[] = [
   "never",
 ];
 const IDLE_THRESHOLDS_SEC = [120, 300, 600, 900, 1800] as const;
+const DUCK_LEVEL_OPTIONS = [0, 0.1, 0.15, 0.25, 0.35, 0.5] as const;
 const TTS_IDLE_OPTIONS_MS = [60_000, 180_000, 300_000, 600_000, 0] as const;
 const SUMMARIZE_TIMEOUTS_MS = [4000, 8000, 12000, 20000] as const;
 
@@ -382,6 +383,43 @@ export async function runVoiceTui(
         await applyConfigPatch(
           { audio: { suppressDuringMicUse: next } },
           `Suppress during mic use → ${next ? "ON" : "OFF"}`,
+        );
+      },
+    });
+    rows.push({
+      kind: "item",
+      id: "duckOtherAudio",
+      label: "Duck Other Audio (macOS)",
+      value: () => {
+        if (cfg?.audio.duckOtherAudio === false) return "OFF";
+        const lvl = cfg?.audio.duckLevel ?? 0.25;
+        return lvl === 0 ? "ON (mute other apps)" : `ON (lower to ${Math.round(lvl * 100)}%)`;
+      },
+      step: async () => {
+        const next = cfg?.audio.duckOtherAudio === false;
+        await applyConfigPatch(
+          { audio: { duckOtherAudio: next } },
+          `Duck other audio → ${next ? "ON" : "OFF"}`,
+        );
+      },
+    });
+    rows.push({
+      kind: "item",
+      id: "duckLevel",
+      label: "Duck Level",
+      value: () => {
+        const lvl = cfg?.audio.duckLevel ?? 0.25;
+        return lvl === 0 ? "0% (mute)" : `${Math.round(lvl * 100)}%`;
+      },
+      step: async (dir) => {
+        const cur = cfg?.audio.duckLevel ?? 0.25;
+        const closest = DUCK_LEVEL_OPTIONS.reduce((best, opt) =>
+          Math.abs(opt - cur) < Math.abs(best - cur) ? opt : best,
+        );
+        const next = cycleList(DUCK_LEVEL_OPTIONS, closest, dir);
+        await applyConfigPatch(
+          { audio: { duckLevel: next } },
+          `Duck level → ${next === 0 ? "0% (mute)" : `${Math.round(next * 100)}%`}`,
         );
       },
     });

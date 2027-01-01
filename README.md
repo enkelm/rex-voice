@@ -116,7 +116,7 @@ rex-voice replay
 rex-voice stop
 rex-voice mode auto          # off | on | auto (add --pane to scope to REX_BLOCK)
 rex-voice ui                 # interactive Voice Inbox TUI
-rex-voice daemon status      # start | stop | status | run
+rex-voice daemon status      # start | stop | restart | status | run
 ```
 
 ## Documentation

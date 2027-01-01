@@ -19,7 +19,7 @@ import type {
 import { createRuntimeAdapters } from "./runtime-adapters.js";
 import { runVoiceTui } from "./tui.js";
 
-const VERSION = "0.1.2";
+const VERSION = "0.1.3";
 const VALID_MODES = new Set<VoiceMode>(["off", "on", "auto"]);
 const VALID_CONDENSE = new Set<CondenseMode>(["auto", "always", "never"]);
 const VALID_STYLES = new Set<SpeakStyle>(["memo", "alert", "brief", "verbatim"]);
@@ -49,7 +49,7 @@ Usage:
   rex-voice ui
   rex-voice mcp
   rex-voice hook <agy-stop|claude-stop|codex-stop|pi-stop>
-  rex-voice daemon <run|start|stop|status>
+  rex-voice daemon <run|start|stop|restart|status>
   rex-voice config [show|path|init|set-ntfy <topic> [--server <url>] [--token <tok>]|set-mode <off|on|auto>|set-summarizer <url> --model <model> [--api-key <key>] [--timeout <ms>]|clear-summarizer|set-stt <url> [--model <model>] [--api-key <key>] [--language <code>]|clear-stt]
   rex-voice setup
 `);
@@ -255,6 +255,21 @@ async function main(argv: string[]): Promise<void> {
         } catch {
           console.log("rex-voice daemon is not running");
         }
+        return;
+      }
+      if (sub === "restart") {
+        const ok = await client.restartDaemon();
+        if (!ok) {
+          console.error("Failed to restart rex-voice daemon");
+          process.exitCode = 1;
+          return;
+        }
+        const h = await client.health();
+        console.log(
+          h
+            ? `rex-voice daemon restarted on ${client.baseUrl} (pid ${h.pid}, mode ${h.mode})`
+            : `rex-voice daemon restarted on ${client.baseUrl}`,
+        );
         return;
       }
       if (sub === "status") {

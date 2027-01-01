@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreAudio
 import CoreGraphics
+import Darwin
 import Dispatch
 import Foundation
 import IOKit
@@ -270,15 +271,48 @@ func queryDesktopPresence() -> DesktopPresenceInfo {
     )
 }
 
+private typealias AudioDeviceDuckFn = @convention(c) (
+    AudioDeviceID,
+    Float32,
+    UnsafePointer<AudioTimeStamp>?,
+    Float32
+) -> OSStatus
+
+private let audioDeviceDuckFn: AudioDeviceDuckFn? = {
+    guard let handle = dlopen("/System/Library/Frameworks/CoreAudio.framework/CoreAudio", RTLD_LAZY),
+          let sym = dlsym(handle, "AudioDeviceDuck") else {
+        return nil
+    }
+    return unsafeBitCast(sym, to: AudioDeviceDuckFn.self)
+}()
+
+@discardableResult
+func duckOutputDevice(_ deviceID: AudioDeviceID, level: Float32, rampSeconds: Float32) -> Bool {
+    guard deviceID != 0, let fn = audioDeviceDuckFn else {
+        return false
+    }
+    let clamped = max(Float32(0.0), min(Float32(1.0), level))
+    let ramp = max(Float32(0.0), rampSeconds)
+    return fn(deviceID, clamped, nil, ramp) == noErr
+}
+
 func printUsage() {
-    writeStderr("Usage: rex-voice-play --list-devices | --presence | [--device <name-or-id>] <audio-file>")
+    writeStderr("Usage: rex-voice-play --list-devices | --presence | [--device <name-or-id>] [--duck <0.0-1.0>] <audio-file>")
 }
 
 struct ParsedArgs {
     var listDevices = false
     var presence = false
     var device: String?
+    var duckLevel: Float32?
     var filePath: String?
+}
+
+func parseDuckLevel(_ raw: String) -> Float32? {
+    guard let value = Float32(raw), value.isFinite, value >= 0.0, value <= 1.0 else {
+        return nil
+    }
+    return value
 }
 
 func parseArgs(_ args: [String]) -> ParsedArgs? {
@@ -298,12 +332,30 @@ func parseArgs(_ args: [String]) -> ParsedArgs? {
                 return nil
             }
             parsed.device = args[i]
+        case "--duck":
+            i += 1
+            guard i < args.count else {
+                writeStderr("Missing value for --duck")
+                return nil
+            }
+            guard let level = parseDuckLevel(args[i]) else {
+                writeStderr("Invalid value for --duck (expected 0.0 to 1.0): \(args[i])")
+                return nil
+            }
+            parsed.duckLevel = level
         case "-h", "--help":
             printUsage()
             exit(0)
         default:
             if arg.hasPrefix("--device=") {
                 parsed.device = String(arg.dropFirst("--device=".count))
+            } else if arg.hasPrefix("--duck=") {
+                let raw = String(arg.dropFirst("--duck=".count))
+                guard let level = parseDuckLevel(raw) else {
+                    writeStderr("Invalid value for --duck (expected 0.0 to 1.0): \(raw)")
+                    return nil
+                }
+                parsed.duckLevel = level
             } else if arg.hasPrefix("-") {
                 writeStderr("Unknown option: \(arg)")
                 return nil
@@ -316,7 +368,7 @@ func parseArgs(_ args: [String]) -> ParsedArgs? {
     return parsed
 }
 
-func playFile(path: String, deviceQuery: String?) -> Int32 {
+func playFile(path: String, deviceQuery: String?, duckLevel: Float32?) -> Int32 {
     let fileURL = URL(fileURLWithPath: path)
     guard FileManager.default.fileExists(atPath: fileURL.path) else {
         writeStderr("Audio file not found: \(path)")
@@ -325,18 +377,22 @@ func playFile(path: String, deviceQuery: String?) -> Int32 {
 
     let engine = AVAudioEngine()
     let playerNode = AVAudioPlayerNode()
+    var targetDeviceID: AudioDeviceID = 0
 
     if let query = deviceQuery, !query.isEmpty {
         guard let target = findOutputDevice(matching: query) else {
             writeStderr("Audio output device not found: \(query)")
             return 2
         }
+        targetDeviceID = target.id
         do {
             try engine.outputNode.auAudioUnit.setDeviceID(target.id)
         } catch {
             writeStderr("Failed to select audio device '\(target.name)' (\(target.id)): \(error.localizedDescription)")
             return 3
         }
+    } else {
+        targetDeviceID = getDefaultOutputDeviceID()
     }
 
     let audioFile: AVAudioFile
@@ -358,9 +414,13 @@ func playFile(path: String, deviceQuery: String?) -> Int32 {
     let doneSemaphore = DispatchSemaphore(value: 0)
     let stateQueue = DispatchQueue(label: "rex-voice-play.state")
     var finished = false
+    var interrupted = false
 
-    let finishOnce: () -> Void = {
+    let finishOnce: (_ wasInterrupted: Bool) -> Void = { wasInterrupted in
         stateQueue.sync {
+            if wasInterrupted {
+                interrupted = true
+            }
             if !finished {
                 finished = true
                 doneSemaphore.signal()
@@ -377,8 +437,7 @@ func playFile(path: String, deviceQuery: String?) -> Int32 {
 
     let handleSignal: () -> Void = {
         playerNode.stop()
-        engine.stop()
-        finishOnce()
+        finishOnce(true)
     }
     sigintSource.setEventHandler(handler: handleSignal)
     sigtermSource.setEventHandler(handler: handleSignal)
@@ -398,14 +457,38 @@ func playFile(path: String, deviceQuery: String?) -> Int32 {
         return 5
     }
 
-    playerNode.scheduleFile(audioFile, at: nil, completionCallbackType: .dataPlayedBack) { _ in
-        finishOnce()
-    }
-    playerNode.play()
+    let duckFadeOutSeconds: Float32 = 0.12
+    let duckFadeInSeconds: Float32 = 0.25
+    let duckInterruptRestoreSeconds: Float32 = 0.05
+    var didDuck = false
+    var abortedBeforePlay = false
 
-    doneSemaphore.wait()
+    if let level = duckLevel, level < 1.0, targetDeviceID != 0 {
+        didDuck = duckOutputDevice(targetDeviceID, level: level, rampSeconds: duckFadeOutSeconds)
+        if didDuck {
+            if doneSemaphore.wait(timeout: .now() + 0.08) == .success {
+                abortedBeforePlay = true
+            }
+        }
+    }
+
+    if !abortedBeforePlay {
+        playerNode.scheduleFile(audioFile, at: nil, completionCallbackType: .dataPlayedBack) { _ in
+            finishOnce(false)
+        }
+        playerNode.play()
+        doneSemaphore.wait()
+    }
 
     playerNode.stop()
+
+    if didDuck {
+        let wasInterrupted = stateQueue.sync { interrupted }
+        let restoreRamp = wasInterrupted ? duckInterruptRestoreSeconds : duckFadeInSeconds
+        duckOutputDevice(targetDeviceID, level: 1.0, rampSeconds: restoreRamp)
+        Thread.sleep(forTimeInterval: TimeInterval(restoreRamp))
+    }
+
     engine.stop()
     return 0
 }
@@ -452,4 +535,4 @@ guard let filePath = parsed.filePath else {
     exit(1)
 }
 
-exit(playFile(path: filePath, deviceQuery: parsed.device))
+exit(playFile(path: filePath, deviceQuery: parsed.device, duckLevel: parsed.duckLevel))

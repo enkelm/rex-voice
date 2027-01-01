@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -1044,7 +1045,21 @@ func (e *Engine) playClip(clip types.ClipRecord, device string, sink types.Audio
 	e.EmitEvent(types.EventClipPlaying, map[string]any{"clip": *playingClip, "sink": sink})
 	e.emitQueueChanged()
 
-	err := e.player.Play(ctx, clip.AudioPath, types.AudioPlayOptions{Device: device})
+	var duckLevel *float64
+	if sink == types.SinkLocal {
+		e.mu.Lock()
+		duckEnabled := e.cfg.Audio.DuckOtherAudio == nil || *e.cfg.Audio.DuckOtherAudio
+		if duckEnabled {
+			lvl := 0.25
+			if e.cfg.Audio.DuckLevel != nil {
+				lvl = *e.cfg.Audio.DuckLevel
+			}
+			duckLevel = &lvl
+		}
+		e.mu.Unlock()
+	}
+
+	err := e.player.Play(ctx, clip.AudioPath, types.AudioPlayOptions{Device: device, DuckLevel: duckLevel})
 
 	var finished *types.ClipRecord
 	if err == nil || ctx.Err() != nil {
@@ -1635,6 +1650,14 @@ func (e *Engine) UpdateConfig(patch types.ConfigUpdatePatch) types.RexVoiceConfi
 			v := *a.SuppressDuringMicUse
 			e.cfg.Audio.SuppressDuringMicUse = &v
 			routeChanged = true
+		}
+		if a.DuckOtherAudio != nil {
+			v := *a.DuckOtherAudio
+			e.cfg.Audio.DuckOtherAudio = &v
+		}
+		if a.DuckLevel != nil && !math.IsNaN(*a.DuckLevel) && !math.IsInf(*a.DuckLevel, 0) && *a.DuckLevel >= 0 && *a.DuckLevel <= 1 {
+			v := *a.DuckLevel
+			e.cfg.Audio.DuckLevel = &v
 		}
 	}
 	if t := patch.TTS; t != nil {

@@ -341,14 +341,16 @@ type NtfyConfig struct {
 }
 
 type AudioConfig struct {
-	CatchupOnRexReconnect   bool   `json:"catchupOnRexReconnect"`
-	AnnounceSource          string `json:"announceSource"`
-	MaxClips                int    `json:"maxClips"`
-	NativePlayerBin         string `json:"nativePlayerBin,omitempty"`
-	PreferDevice            string `json:"preferDevice,omitempty"`
-	DesktopPresenceInAuto   *bool  `json:"desktopPresenceInAuto,omitempty"`
-	DesktopIdleThresholdSec int    `json:"desktopIdleThresholdSec,omitempty"`
-	SuppressDuringMicUse    *bool  `json:"suppressDuringMicUse,omitempty"`
+	CatchupOnRexReconnect   bool     `json:"catchupOnRexReconnect"`
+	AnnounceSource          string   `json:"announceSource"`
+	MaxClips                int      `json:"maxClips"`
+	NativePlayerBin         string   `json:"nativePlayerBin,omitempty"`
+	PreferDevice            string   `json:"preferDevice,omitempty"`
+	DesktopPresenceInAuto   *bool    `json:"desktopPresenceInAuto,omitempty"`
+	DesktopIdleThresholdSec int      `json:"desktopIdleThresholdSec,omitempty"`
+	SuppressDuringMicUse    *bool    `json:"suppressDuringMicUse,omitempty"`
+	DuckOtherAudio          *bool    `json:"duckOtherAudio,omitempty"`
+	DuckLevel               *float64 `json:"duckLevel,omitempty"`
 }
 
 type SummarizeConfig struct {
@@ -376,13 +378,15 @@ type RexVoiceConfig struct {
 }
 
 type AudioConfigPatch struct {
-	CatchupOnRexReconnect   *bool   `json:"catchupOnRexReconnect,omitempty"`
-	AnnounceSource          *string `json:"announceSource,omitempty"`
-	MaxClips                *int    `json:"maxClips,omitempty"`
-	PreferDevice            *string `json:"preferDevice,omitempty"`
-	DesktopPresenceInAuto   *bool   `json:"desktopPresenceInAuto,omitempty"`
-	DesktopIdleThresholdSec *int    `json:"desktopIdleThresholdSec,omitempty"`
-	SuppressDuringMicUse    *bool   `json:"suppressDuringMicUse,omitempty"`
+	CatchupOnRexReconnect   *bool    `json:"catchupOnRexReconnect,omitempty"`
+	AnnounceSource          *string  `json:"announceSource,omitempty"`
+	MaxClips                *int     `json:"maxClips,omitempty"`
+	PreferDevice            *string  `json:"preferDevice,omitempty"`
+	DesktopPresenceInAuto   *bool    `json:"desktopPresenceInAuto,omitempty"`
+	DesktopIdleThresholdSec *int     `json:"desktopIdleThresholdSec,omitempty"`
+	SuppressDuringMicUse    *bool    `json:"suppressDuringMicUse,omitempty"`
+	DuckOtherAudio          *bool    `json:"duckOtherAudio,omitempty"`
+	DuckLevel               *float64 `json:"duckLevel,omitempty"`
 }
 
 type TtsConfigPatch struct {
@@ -498,7 +502,8 @@ type SttAdapter interface {
 }
 
 type AudioPlayOptions struct {
-	Device string
+	Device    string
+	DuckLevel *float64
 }
 
 type AudioPlayerAdapter interface {
@@ -694,6 +699,7 @@ type VoiceEvent struct {
 	Data      map[string]any `json:"data"`
 }
 
-func BoolPtr(v bool) *bool    { return &v }
-func IntPtr(v int) *int       { return &v }
-func StrPtr(v string) *string { return &v }
+func BoolPtr(v bool) *bool          { return &v }
+func IntPtr(v int) *int             { return &v }
+func Float64Ptr(v float64) *float64 { return &v }
+func StrPtr(v string) *string       { return &v }

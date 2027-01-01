@@ -1,6 +1,6 @@
 {
   "name": "rex-voice",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Local voice output daemon, MCP server, Stop hooks, and replayable clip archive for Rex-hosted coding agents.",
   "type": "module",
   "license": "MIT",

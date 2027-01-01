@@ -2,6 +2,16 @@
 
 All notable changes to `rex-voice` are documented in this file.
 
+## v0.1.3
+
+macOS background audio ducking during local speech playback and a `rex-voice daemon restart` CLI subcommand across both the Go and TypeScript runtimes.
+
+### Highlights
+
+- **Duck other macOS apps while speaking locally.** Added `--duck <0.0-1.0>` to `native/rex-voice-play.swift` using CoreAudio's `AudioDeviceDuck` on the active output device, smoothly ramping other apps down before speech starts and restoring them afterward (without activating the microphone or switching Bluetooth AirPods to HFP). Applied only to local desktop playback, never Rex Speaker remote streaming.
+- **Configurable ducking toggle and level.** Added `audio.duckOtherAudio` (default `true`, env `REX_VOICE_DUCK_OTHER_AUDIO`) and `audio.duckLevel` (default `0.25`, env `REX_VOICE_DUCK_LEVEL`) across Go and TypeScript config loaders, `/config` updates, the interactive TUI (`rex-voice ui`), and the Web UI.
+- **Daemon restart CLI command.** Added `rex-voice daemon restart` in both the Go and TypeScript CLIs, shutting down any running daemon, waiting for the old PID to exit, and launching a fresh daemon cleanly.
+
 ## v0.1.2
 
 Stop hook fixes across both the Go and TypeScript runtimes for payload workspace resolution, subagent suppression, and persistent or taken-over `rex-agents` sessions.

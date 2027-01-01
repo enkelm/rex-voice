@@ -610,6 +610,17 @@ export function renderVoiceWebUiHtml(): string {
               <option value="never">Never</option>
             </select>
           </div>
+          <div class="field">
+            <label for="cfgDuckLevel">Other Audio Duck Level (macOS)</label>
+            <select id="cfgDuckLevel">
+              <option value="0">0% (mute other apps)</option>
+              <option value="0.1">10%</option>
+              <option value="0.15">15%</option>
+              <option value="0.25">25% (default)</option>
+              <option value="0.35">35%</option>
+              <option value="0.5">50%</option>
+            </select>
+          </div>
         </div>
         <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 8px;">
           <label class="toggle-row">
@@ -619,6 +630,10 @@ export function renderVoiceWebUiHtml(): string {
           <label class="toggle-row">
             <span>Pause desktop speech while microphone is active</span>
             <input id="cfgSuppressMic" type="checkbox" />
+          </label>
+          <label class="toggle-row">
+            <span>Lower other apps' audio while speaking (macOS)</span>
+            <input id="cfgDuckOtherAudio" type="checkbox" />
           </label>
           <label class="toggle-row">
             <span>Auto-catchup unheard clips when Rex Speaker reconnects</span>
@@ -802,6 +817,8 @@ export function renderVoiceWebUiHtml(): string {
     const cfgAnnounce = document.getElementById("cfgAnnounce");
     const cfgPresence = document.getElementById("cfgPresence");
     const cfgSuppressMic = document.getElementById("cfgSuppressMic");
+    const cfgDuckOtherAudio = document.getElementById("cfgDuckOtherAudio");
+    const cfgDuckLevel = document.getElementById("cfgDuckLevel");
     const cfgReconnectCatchup = document.getElementById("cfgReconnectCatchup");
     const cfgTtsBackend = document.getElementById("cfgTtsBackend");
     const cfgTtsIdle = document.getElementById("cfgTtsIdle");
@@ -1535,6 +1552,8 @@ export function renderVoiceWebUiHtml(): string {
         cfgAnnounce.value = currentConfig.audio?.announceSource || "on-change";
         cfgPresence.checked = currentConfig.audio?.desktopPresenceInAuto !== false;
         cfgSuppressMic.checked = currentConfig.audio?.suppressDuringMicUse !== false;
+        cfgDuckOtherAudio.checked = currentConfig.audio?.duckOtherAudio !== false;
+        cfgDuckLevel.value = String(currentConfig.audio?.duckLevel ?? 0.25);
         cfgReconnectCatchup.checked = Boolean(currentConfig.audio?.catchupOnRexReconnect);
 
         cfgTtsBackend.value = currentConfig.tts?.backend || "auto";
@@ -1597,6 +1616,8 @@ export function renderVoiceWebUiHtml(): string {
           announceSource: cfgAnnounce.value,
           desktopPresenceInAuto: cfgPresence.checked,
           suppressDuringMicUse: cfgSuppressMic.checked,
+          duckOtherAudio: cfgDuckOtherAudio.checked,
+          duckLevel: Number(cfgDuckLevel.value),
           catchupOnRexReconnect: cfgReconnectCatchup.checked,
         },
         tts: {

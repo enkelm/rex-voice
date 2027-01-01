@@ -32,7 +32,7 @@ rex-voice catchup                # replay all unheard clips in order
 rex-voice ls --limit 10
 rex-voice status --json
 rex-voice ui                     # interactive Voice Inbox TUI
-rex-voice daemon status          # start | stop | status | run
+rex-voice daemon status          # start | stop | restart | status | run
 rex-voice setup                  # print hook and MCP configuration snippets
 ```
 

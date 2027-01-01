@@ -197,7 +197,7 @@ func (p *Player) Play(ctx context.Context, audioPath string, opts types.AudioPla
 	if device == "" {
 		device = p.defaultDevice
 	}
-	bin, args := p.resolveCommand(audioPath, device)
+	bin, args := p.resolveCommand(audioPath, device, opts.DuckLevel)
 	cmd := exec.Command(bin, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -241,13 +241,18 @@ func (p *Player) Play(ctx context.Context, audioPath string, opts types.AudioPla
 	return fmt.Errorf("audio playback failed (%s): %s", bin, detail)
 }
 
-func (p *Player) resolveCommand(audioPath, device string) (string, []string) {
+func (p *Player) resolveCommand(audioPath, device string, duckLevel *float64) (string, []string) {
 	if runtime.GOOS == "darwin" {
 		if nativeBin := ResolveNativePlayerBin(p.nativePlayerBin); nativeBin != "" {
+			var args []string
 			if device != "" {
-				return nativeBin, []string{"--device", device, audioPath}
+				args = append(args, "--device", device)
 			}
-			return nativeBin, []string{audioPath}
+			if duckLevel != nil && !math.IsNaN(*duckLevel) && !math.IsInf(*duckLevel, 0) && *duckLevel >= 0 && *duckLevel < 1 {
+				args = append(args, "--duck", fmt.Sprintf("%.2f", *duckLevel))
+			}
+			args = append(args, audioPath)
+			return nativeBin, args
 		}
 		return "/usr/bin/afplay", []string{audioPath}
 	}

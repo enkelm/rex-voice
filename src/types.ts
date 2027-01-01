@@ -180,6 +180,8 @@ export interface AudioConfig {
   desktopPresenceInAuto?: boolean;
   desktopIdleThresholdSec?: number;
   suppressDuringMicUse?: boolean;
+  duckOtherAudio?: boolean;
+  duckLevel?: number;
 }
 
 export type SttBackendName = "local-whisper" | "http";
@@ -275,6 +277,7 @@ export interface TtsAdapter {
 
 export interface AudioPlayOptions {
   device?: string;
+  duckLevel?: number;
   signal?: AbortSignal;
 }
 

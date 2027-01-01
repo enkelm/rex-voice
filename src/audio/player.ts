@@ -304,7 +304,7 @@ export class AudioPlayer implements AudioPlayerAdapter {
     }
 
     const device = opts?.device ?? this.defaultDevice;
-    const { command, args } = this.resolveCommand(audioPath, device);
+    const { command, args } = this.resolveCommand(audioPath, device, opts?.duckLevel);
 
     return new Promise<void>((resolvePromise, rejectPromise) => {
       if (opts?.signal?.aborted) {
@@ -372,11 +372,24 @@ export class AudioPlayer implements AudioPlayerAdapter {
   private resolveCommand(
     audioPath: string,
     device?: string,
+    duckLevel?: number,
   ): { command: string; args: string[] } {
     const nativeBin =
       this.platform === "darwin" ? resolveNativePlayerBin(this.nativePlayerBin) : undefined;
     if (nativeBin) {
-      const args = device ? ["--device", device, audioPath] : [audioPath];
+      const args: string[] = [];
+      if (device) {
+        args.push("--device", device);
+      }
+      if (
+        typeof duckLevel === "number" &&
+        Number.isFinite(duckLevel) &&
+        duckLevel >= 0 &&
+        duckLevel < 1
+      ) {
+        args.push("--duck", duckLevel.toFixed(2));
+      }
+      args.push(audioPath);
       return { command: nativeBin, args };
     }
     if (this.platform === "darwin") {
