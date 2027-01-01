@@ -71,6 +71,12 @@ You can also edit mode, output device, TTS backend/voices, presence settings, an
 
 ### Speech-to-text (STT)
 
+To download a `whisper.cpp` GGML model and automatically set `stt.localModel` in `config.json`:
+
+```bash
+./scripts/install-models.sh --whisper-model base.en
+```
+
 | Variable | Default | Description |
 | --- | --- | --- |
 | `REX_VOICE_STT_BACKEND` | `auto` | `auto`, `local-whisper`, or `http` |

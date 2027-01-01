@@ -35,7 +35,7 @@ jobs:
       - name: Check shell scripts
         run: |
           sh -n bin/rex-voice
-          bash -n scripts/build-go.sh scripts/build-native.sh scripts/install.sh
+          bash -n scripts/build-go.sh scripts/build-native.sh scripts/install.sh scripts/install-models.sh scripts/test-container.sh
 
       - name: Install Node dependencies
         run: npm ci

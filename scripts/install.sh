@@ -8,6 +8,10 @@ PREFIX="${REX_VOICE_PREFIX:-${HOME}/.local/bin}"
 DO_LINK=1
 SKIP_GO=0
 SKIP_NATIVE=0
+SKIP_MODELS=0
+INSTALL_UV=0
+VOICES=""
+WHISPER_MODEL=""
 DO_INIT=1
 DO_START=0
 
@@ -15,17 +19,21 @@ usage() {
   cat <<'EOF'
 Usage: ./scripts/install.sh [options]
 
-Build rex-voice (TypeScript CLI/TUI, optional Go daemon/CLI, and optional macOS CoreAudio helper)
-and link the `rex-voice` launcher onto PATH.
+Build rex-voice (TypeScript CLI/TUI, optional Go daemon/CLI, and optional macOS CoreAudio helper),
+pre-warm local TTS models, and link the `rex-voice` launcher onto PATH.
 
 Options:
-  --prefix <dir>   Directory for the `rex-voice` symlink (default: ~/.local/bin)
-  --no-link        Build only; do not create a symlink in --prefix
-  --skip-go        Skip building the Go binary (use Node.js runtime only)
-  --skip-native    Skip building the macOS CoreAudio helper (bin/rex-voice-play)
-  --no-init        Do not initialize ~/.config/rex-voice/config.json if missing
-  --start          Start the background daemon after installation
-  -h, --help       Show this help text
+  --prefix <dir>           Directory for the `rex-voice` symlink (default: ~/.local/bin)
+  --no-link                Build only; do not create a symlink in --prefix
+  --skip-go                Skip building the Go binary (use Node.js runtime only)
+  --skip-native            Skip building the macOS CoreAudio helper (bin/rex-voice-play)
+  --skip-models            Skip pre-downloading Pocket TTS models (downloads lazily on first speak)
+  --install-uv             Install `uv` automatically if missing so Pocket TTS can be pre-warmed
+  --voices <csv>           Pocket TTS voices to pre-cache (default: alba,marius,fantine,cosette)
+  --whisper-model <name>   Also download a whisper.cpp GGML model (e.g. tiny.en, base.en)
+  --no-init                Do not initialize ~/.config/rex-voice/config.json if missing
+  --start                  Start the background daemon after installation
+  -h, --help               Show this help text
 EOF
 }
 
@@ -46,6 +54,22 @@ while [[ $# -gt 0 ]]; do
     --skip-native)
       SKIP_NATIVE=1
       shift
+      ;;
+    --skip-models)
+      SKIP_MODELS=1
+      shift
+      ;;
+    --install-uv)
+      INSTALL_UV=1
+      shift
+      ;;
+    --voices)
+      VOICES="${2:-}"
+      shift 2
+      ;;
+    --whisper-model)
+      WHISPER_MODEL="${2:-}"
+      shift 2
       ;;
     --no-init)
       DO_INIT=0
@@ -101,8 +125,10 @@ fi
 
 if command -v uvx >/dev/null 2>&1; then
   echo "  uvx:    found (local Pocket TTS available)"
+elif [[ "${INSTALL_UV}" -eq 1 ]]; then
+  echo "  uvx:    not found (will install uv during model setup)"
 else
-  echo "  uvx:    not found (optional; install uv for local Pocket TTS or use macOS say / HTTP TTS)"
+  echo "  uvx:    not found (optional; pass --install-uv for local Pocket TTS or use macOS say / HTTP TTS)"
 fi
 
 echo "==> Installing Node dependencies"
@@ -145,6 +171,17 @@ CFG_PATH="$("${LAUNCHER}" config path)"
 if [[ "${DO_INIT}" -eq 1 && ! -f "${CFG_PATH}" ]]; then
   echo "==> Initializing default config at ${CFG_PATH}"
   "${LAUNCHER}" config init >/dev/null
+fi
+
+if [[ "${SKIP_MODELS}" -eq 0 ]]; then
+  echo "==> Installing and pre-warming speech models"
+  MODEL_ARGS=()
+  [[ "${INSTALL_UV}" -eq 1 ]] && MODEL_ARGS+=(--install-uv)
+  [[ -n "${VOICES}" ]] && MODEL_ARGS+=(--voices "${VOICES}")
+  [[ -n "${WHISPER_MODEL}" ]] && MODEL_ARGS+=(--whisper-model "${WHISPER_MODEL}")
+  bash "${ROOT_DIR}/scripts/install-models.sh" "${MODEL_ARGS[@]}"
+else
+  echo "==> Skipping model pre-warm (--skip-models)"
 fi
 
 echo "==> Verifying installation"

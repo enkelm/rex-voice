@@ -26,6 +26,7 @@ Useful targets:
 ```bash
 make build          # build TypeScript, Go, and native macOS helper
 make test           # run TypeScript and Go test suites
+make test-container # run clean-room Docker E2E install + Pocket TTS test
 make typecheck      # tsc --noEmit
 make vet            # go vet ./...
 make clean          # remove build artifacts

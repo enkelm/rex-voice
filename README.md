@@ -14,7 +14,7 @@ Local voice daemon, stdio MCP server, `Stop` hooks, and replayable audio archive
 
 ## Quick start
 
-Clone the repository and run the installer. It installs dependencies, compiles TypeScript, Go (if installed), and the macOS CoreAudio helper (if on macOS with `swiftc`), links `rex-voice` into `~/.local/bin`, and creates a default config file if none exists.
+Clone the repository and run the installer. It installs dependencies, compiles TypeScript, Go (if installed), and the macOS CoreAudio helper (if on macOS with `swiftc`), links `rex-voice` into `~/.local/bin`, creates a default config file if none exists, and pre-warms Pocket TTS weights and default agent voices when `uvx` is available.
 
 ```bash
 git clone https://github.com/enkelm/rex-voice.git
@@ -22,11 +22,21 @@ cd rex-voice
 ./scripts/install.sh
 ```
 
+Useful installer flags:
+
+```bash
+./scripts/install.sh --install-uv                 # also install uv if missing so Pocket TTS pre-warms
+./scripts/install.sh --skip-models                # build and link only; download models lazily on first speak
+./scripts/install.sh --whisper-model base.en      # also download a local whisper.cpp GGML model for STT
+./scripts/install-models.sh                       # run the model download step standalone at any time
+```
+
 Or use `make`:
 
 ```bash
 make install                 # defaults to PREFIX=~/.local/bin
 make install PREFIX=/usr/local/bin
+make install-models          # pre-download Pocket TTS weights and voices
 ```
 
 If `~/.local/bin` is not on your `PATH`, add it to your shell profile:
