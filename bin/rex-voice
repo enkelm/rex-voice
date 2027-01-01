@@ -1,0 +1,62 @@
+#!/bin/sh
+set -eu
+
+# Resolve symlinks to locate the rex-voice repository root.
+_self="$0"
+while [ -L "$_self" ]; do
+  _dir=$(CDPATH= cd -- "$(dirname -- "$_self")" && pwd)
+  _target=$(readlink "$_self")
+  case "$_target" in
+    /*) _self="$_target" ;;
+    *) _self="$_dir/$_target" ;;
+  esac
+done
+_bin_dir=$(CDPATH= cd -- "$(dirname -- "$_self")" && pwd)
+_root_dir=$(CDPATH= cd -- "$_bin_dir/.." && pwd)
+
+# Ensure standard user/Homebrew paths are available in non-login hook environments.
+for _d in /opt/homebrew/bin /usr/local/bin "$HOME/.local/bin" "$HOME/.cargo/bin"; do
+  case ":$PATH:" in
+    *":$_d:"*) ;;
+    *) [ -d "$_d" ] && export PATH="$PATH:$_d" ;;
+  esac
+done
+
+# Prefer the compiled Go binary for everything except the interactive Node TUI (`ui`).
+_go_bin="${REX_VOICE_GO_BIN:-$_root_dir/bin/rex-voice-go}"
+if [ "${1:-}" != "ui" ] && [ -x "$_go_bin" ]; then
+  exec "$_go_bin" "$@"
+fi
+
+# Locate Node.js (including nvm installs when invoked outside an interactive shell).
+_node=$(command -v node 2>/dev/null || true)
+if [ -z "$_node" ]; then
+  _nvm_dir="${NVM_DIR:-$HOME/.nvm}"
+  _default_ver=$(cat "$_nvm_dir/alias/default" 2>/dev/null || true)
+  _default_ver="${_default_ver#v}"
+  if [ -n "$_default_ver" ]; then
+    for _cand in "$_nvm_dir/versions/node/v${_default_ver}"*/bin/node; do
+      [ -x "$_cand" ] && _node="$_cand"
+    done
+  fi
+  if [ -z "$_node" ]; then
+    for _cand in "$_nvm_dir/versions/node/"*/bin/node; do
+      [ -x "$_cand" ] && _node="$_cand"
+    done
+  fi
+  if [ -n "$_node" ]; then
+    export PATH="${_node%/*}:$PATH"
+  fi
+fi
+
+_entry="${REX_VOICE_ENTRY:-$_root_dir/dist/cli/index.js}"
+if [ ! -f "$_entry" ]; then
+  printf 'rex-voice: %s not found. Run ./scripts/install.sh or npm run build:all first.\n' "$_entry" >&2
+  exit 1
+fi
+if [ -z "$_node" ]; then
+  printf 'rex-voice: node (>= 22) not found on PATH.\n' >&2
+  exit 1
+fi
+
+exec "$_node" "$_entry" "$@"

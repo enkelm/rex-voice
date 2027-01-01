@@ -1,21 +1,55 @@
 {
   "name": "rex-voice",
   "version": "0.1.0",
-  "description": "Local voice output daemon, MCP server, Stop hooks, and replayable clip archive for Rex-hosted coding agents and Pi Roam.",
+  "description": "Local voice output daemon, MCP server, Stop hooks, and replayable clip archive for Rex-hosted coding agents.",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/enkelm/rex-voice.git"
+  },
+  "homepage": "https://github.com/enkelm/rex-voice#readme",
+  "bugs": {
+    "url": "https://github.com/enkelm/rex-voice/issues"
+  },
+  "keywords": [
+    "voice",
+    "tts",
+    "stt",
+    "mcp",
+    "coding-agents",
+    "claude-code",
+    "codex",
+    "rex",
+    "coreaudio"
+  ],
   "bin": {
-    "rex-voice": "./dist/cli/index.js"
+    "rex-voice": "./bin/rex-voice"
   },
   "exports": {
     ".": "./dist/index.js"
   },
+  "files": [
+    "bin/rex-voice",
+    "dist",
+    "go",
+    "integrations",
+    "native",
+    "scripts",
+    "docs",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
-    "build": "tsc && chmod +x dist/cli/index.js",
+    "build": "tsc && chmod +x dist/cli/index.js bin/rex-voice",
+    "build:go": "bash scripts/build-go.sh",
     "build:native": "bash scripts/build-native.sh",
-    "build:all": "npm run build && npm run build:native",
+    "build:all": "npm run build && npm run build:go && npm run build:native",
     "test": "npm run build && node --test 'dist/**/*.test.js'",
-    "typecheck": "tsc --noEmit"
+    "test:go": "cd go && go test ./...",
+    "test:all": "npm test && npm run test:go",
+    "typecheck": "tsc --noEmit",
+    "clean": "rm -rf dist bin/rex-voice-go bin/rex-voice-play bin/*.tmp*"
   },
   "engines": {
     "node": ">=22.0.0"

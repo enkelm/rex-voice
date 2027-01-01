@@ -1,6 +1,8 @@
 node_modules/
 dist/
+bin/rex-voice-go
 bin/rex-voice-play
+bin/*.tmp*
 *.log
 .DS_Store
 .tmp/

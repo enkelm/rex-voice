@@ -18,12 +18,18 @@ if ! command -v swiftc >/dev/null 2>&1; then
 fi
 
 mkdir -p "${OUT_DIR}"
+TMP_BIN="${OUT_BIN}.tmp.$$"
+trap 'rm -f "${TMP_BIN}"' EXIT
+
 swiftc -O \
   -framework AVFoundation \
   -framework CoreAudio \
   -framework CoreGraphics \
   -framework IOKit \
   "${SRC_FILE}" \
-  -o "${OUT_BIN}"
-chmod +x "${OUT_BIN}"
+  -o "${TMP_BIN}"
+
+chmod +x "${TMP_BIN}"
+mv -f "${TMP_BIN}" "${OUT_BIN}"
+trap - EXIT
 echo "rex-voice: built ${OUT_BIN}"
