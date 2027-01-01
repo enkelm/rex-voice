@@ -8,7 +8,9 @@ import type {
   ConfigUpdatePatch,
   DaemonHealth,
   DiscoveredModelInfo,
+  PromptRecord,
   RexVoiceConfig,
+  SttBackendName,
   TtsBackendName,
   VoiceMode,
 } from "../types.js";
@@ -34,6 +36,7 @@ const ANSI = {
 
 const MODE_ORDER: readonly VoiceMode[] = ["auto", "on", "off"];
 const TTS_BACKENDS: readonly (TtsBackendName | "auto")[] = ["auto", "pocket-tts", "http", "say"];
+const STT_BACKENDS: readonly (SttBackendName | "auto")[] = ["auto", "local-whisper", "http"];
 const ANNOUNCE_MODES: readonly ("on-change" | "always" | "never")[] = [
   "on-change",
   "always",
@@ -168,9 +171,13 @@ function formatRouteBadge(health: DaemonHealth | null): string {
       "lid-closed": "lid closed",
       idle: "idle",
       "off-console": "away",
+      "mic-in-use": "mic in use",
     };
     const why = reasonMap[health.desktopPresence?.reason ?? ""] ?? "away";
     return `${ANSI.yellow}[AUTO → NTFY ${why}]${ANSI.reset}`;
+  }
+  if (health.desktopPresence?.reason === "mic-in-use") {
+    return `${ANSI.yellow}[AUTO → SILENT mic in use]${ANSI.reset}`;
   }
   return `${ANSI.gray}[AUTO → SILENT]${ANSI.reset}`;
 }
@@ -199,6 +206,7 @@ export async function runVoiceTui(
   let activeThreadKey: string | null = null;
 
   let allClips: ClipRecord[] = [];
+  let pendingPrompts: PromptRecord[] = [];
   let health: DaemonHealth | null = null;
   let config: RexVoiceConfig | null = null;
   let devices: AudioDeviceInfo[] = [];
@@ -223,6 +231,11 @@ export async function runVoiceTui(
     label: string;
     value: string;
     onCommit: (val: string) => Promise<void>;
+  } | null = null;
+  let promptAnswerState: {
+    prompt: PromptRecord;
+    value: string;
+    submitting: boolean;
   } | null = null;
 
   let statusNotice = "";
@@ -361,6 +374,19 @@ export async function runVoiceTui(
     });
     rows.push({
       kind: "item",
+      id: "suppressDuringMicUse",
+      label: "Suppress during mic use",
+      value: () => (cfg?.audio.suppressDuringMicUse !== false ? "ON (pause desktop speech)" : "OFF"),
+      step: async () => {
+        const next = cfg?.audio.suppressDuringMicUse === false;
+        await applyConfigPatch(
+          { audio: { suppressDuringMicUse: next } },
+          `Suppress during mic use → ${next ? "ON" : "OFF"}`,
+        );
+      },
+    });
+    rows.push({
+      kind: "item",
       id: "idleThreshold",
       label: "Desktop Idle Threshold",
       value: () => `${Math.round((cfg?.audio.desktopIdleThresholdSec ?? 300) / 60)} min`,
@@ -449,6 +475,41 @@ export async function runVoiceTui(
         },
       });
     }
+
+    rows.push({ kind: "header", label: "Speech-to-Text (STT)" });
+    rows.push({
+      kind: "item",
+      id: "sttBackend",
+      label: "STT backend",
+      value: () => cfg?.stt?.backend ?? "auto",
+      step: async (dir) => {
+        const cur = cfg?.stt?.backend ?? "auto";
+        const next = cycleList(STT_BACKENDS, cur, dir);
+        await applyConfigPatch({ stt: { backend: next } }, `STT backend → ${next}`);
+      },
+    });
+    rows.push({
+      kind: "item",
+      id: "sttHttpUrl",
+      label: "STT HTTP URL",
+      value: () => cfg?.stt?.httpUrl || "(none)",
+      editableText: true,
+      getTextValue: () => cfg?.stt?.httpUrl || "",
+      applyTextValue: async (val) => {
+        await applyConfigPatch({ stt: { httpUrl: val.trim() } }, "Updated STT HTTP URL");
+      },
+    });
+    rows.push({
+      kind: "item",
+      id: "sttHttpModel",
+      label: "STT model",
+      value: () => cfg?.stt?.httpModel || "whisper-1",
+      editableText: true,
+      getTextValue: () => cfg?.stt?.httpModel || "whisper-1",
+      applyTextValue: async (val) => {
+        await applyConfigPatch({ stt: { httpModel: val.trim() } }, "Updated STT model");
+      },
+    });
 
     rows.push({ kind: "header", label: "Voice-Memo Summarizer (LLM)" });
     rows.push({
@@ -547,9 +608,14 @@ export async function runVoiceTui(
 
   const refresh = async (notice?: string): Promise<void> => {
     try {
-      const [h, list] = await Promise.all([client.health(1500), client.listClips({ limit: 150 })]);
+      const [h, list, prompts] = await Promise.all([
+        client.health(1500),
+        client.listClips({ limit: 150 }),
+        client.listPrompts({ status: "pending" }).catch(() => [] as PromptRecord[]),
+      ]);
       health = h;
       allClips = list;
+      pendingPrompts = prompts;
       if (!config) {
         await refreshSettingsResources();
       }
@@ -564,6 +630,28 @@ export async function runVoiceTui(
       statusNotice = err instanceof Error ? err.message : "Daemon offline";
     }
     render();
+  };
+
+  const oldestPendingPrompt = (): PromptRecord | undefined => {
+    if (pendingPrompts.length === 0) return undefined;
+    return [...pendingPrompts].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))[0];
+  };
+
+  const submitPromptAnswer = async (promptId: string, answer: string): Promise<void> => {
+    if (promptAnswerState) {
+      promptAnswerState.submitting = true;
+    }
+    statusNotice = "Sending reply…";
+    render();
+    try {
+      await client.respondPrompt(promptId, answer, "tui");
+      promptAnswerState = null;
+      await refresh(`Answered prompt: ${truncate(answer, 28)}`);
+    } catch (err) {
+      promptAnswerState = null;
+      statusNotice = err instanceof Error ? err.message : "Failed to answer prompt";
+      await refresh();
+    }
   };
 
   const moveSettingCursor = (rows: SettingRow[], dir: 1 | -1): void => {
@@ -594,6 +682,15 @@ export async function runVoiceTui(
         : `${ANSI.dim} 2:Settings ${ANSI.reset}`;
     const paneOverride = currentPaneId ? health?.paneModes[currentPaneId] : undefined;
     const paneTag = paneOverride ? ` ${ANSI.magenta}[pane:${paneOverride}]${ANSI.reset}` : "";
+    const micTag =
+      health?.desktopPresence?.reason === "mic-in-use" &&
+      (health.mode === "on" || health.activeRoute === "rex-speaker")
+        ? ` ${ANSI.yellow}[mic-in-use]${ANSI.reset}`
+        : "";
+    const promptTag =
+      pendingPrompts.length > 0
+        ? ` ${ANSI.inverse}${ANSI.yellow}${ANSI.bold} ${pendingPrompts.length} ${pendingPrompts.length === 1 ? "prompt" : "prompts"} [A] ${ANSI.reset}`
+        : "";
     const ttsRss = health?.tts.warm && health.tts.rssBytes
       ? `${Math.round(health.tts.rssBytes / (1024 * 1024))}MB`
       : "0MB";
@@ -602,7 +699,7 @@ export async function runVoiceTui(
       : `${ANSI.red}offline${ANSI.reset}`;
 
     out.push(
-      `${ANSI.bold}${ANSI.cyan} rex-voice${ANSI.reset} ${tab1}${tab2}  ${formatRouteBadge(health)}${paneTag}  ${rightMeta}`,
+      `${ANSI.bold}${ANSI.cyan} rex-voice${ANSI.reset} ${tab1}${tab2}  ${formatRouteBadge(health)}${micTag}${paneTag}${promptTag}  ${rightMeta}`,
     );
     out.push(`${ANSI.dim}${"─".repeat(cols)}${ANSI.reset}`);
 
@@ -632,7 +729,8 @@ export async function runVoiceTui(
       out.push(`${ANSI.dim}${"─".repeat(cols)}${ANSI.reset}`);
 
       const detailHeight = 6;
-      const footerHeight = 2;
+      const promptChoices = promptAnswerState?.prompt.choices ?? [];
+      const footerHeight = promptAnswerState ? (promptChoices.length > 0 ? 5 : 4) : 2;
       const listHeight = Math.max(3, rowsTotal - 4 - detailHeight - footerHeight);
 
       const itemCount = view.mode === "threads" ? view.threads.length : view.clips.length;
@@ -729,11 +827,36 @@ export async function runVoiceTui(
 
       // Footer
       out.push(`${ANSI.dim}${"─".repeat(cols)}${ANSI.reset}`);
-      const keys = searchInputActive
-        ? " Type to filter · Enter:done · Bksp:delete · Esc:clear"
-        : " Enter:play/open  o:mode  P:pane  m:mute  r:latest  s:stop  c:catchup  v:raw  g:pane  x:reset  Tab:settings  q:quit";
-      const footer = statusNotice ? `${keys} | ${statusNotice}` : keys;
-      out.push(`${ANSI.dim}${truncate(footer, cols)}${ANSI.reset}`);
+      if (promptAnswerState) {
+        const p = promptAnswerState.prompt;
+        const headerPrefix = ` Prompt [${p.agent}]: `;
+        out.push(
+          `${ANSI.bold}${ANSI.yellow}${headerPrefix}${ANSI.reset}${truncate(p.question, Math.max(10, cols - headerPrefix.length - 1))}`,
+        );
+        if (promptChoices.length > 0) {
+          const choicesStr = promptChoices.map((c, idx) => `[${idx + 1}] ${c}`).join("  ");
+          out.push(
+            ` ${ANSI.cyan}Choices:${ANSI.reset} ${truncate(choicesStr, Math.max(10, cols - 10))}`,
+          );
+        }
+        const replyLine = promptAnswerState.submitting
+          ? ` ${ANSI.dim}Sending reply…${ANSI.reset}`
+          : ` ${ANSI.bold}Reply:${ANSI.reset} ${truncate(promptAnswerState.value, Math.max(10, cols - 10))}█`;
+        out.push(replyLine);
+        const hint =
+          promptChoices.length > 0
+            ? ` 1-${promptChoices.length}:pick choice  Type+Enter:send  Bksp:del  Esc:cancel`
+            : " Type answer  Enter:send  Bksp:del  Esc:cancel";
+        const footer = statusNotice ? `${hint} | ${statusNotice}` : hint;
+        out.push(`${ANSI.dim}${truncate(footer, cols)}${ANSI.reset}`);
+      } else {
+        const promptHint = pendingPrompts.length > 0 ? "A:answer  " : "";
+        const keys = searchInputActive
+          ? " Type to filter · Enter:done · Bksp:delete · Esc:clear"
+          : ` Enter:play  ${promptHint}b:brief  c:catchup  o:mode  P:pane  m:mute  s:stop  r:latest  v:raw  g:pane  x:reset  Tab:cfg  q:quit`;
+        const footer = statusNotice ? `${keys} | ${statusNotice}` : keys;
+        out.push(`${ANSI.dim}${truncate(footer, cols)}${ANSI.reset}`);
+      }
     } else {
       // Settings tab
       const rows = buildSettingRows();
@@ -845,6 +968,45 @@ export async function runVoiceTui(
         return;
       }
 
+      // Prompt-answer bar input mode
+      if (promptAnswerState) {
+        if (promptAnswerState.submitting) return;
+        if (input === "\x1b") {
+          promptAnswerState = null;
+          statusNotice = "Prompt reply cancelled";
+          render();
+          return;
+        }
+        if (input === "\r" || input === "\n") {
+          const answer = promptAnswerState.value.trim();
+          if (!answer) {
+            statusNotice = "Type an answer or press a choice number";
+            render();
+            return;
+          }
+          await submitPromptAnswer(promptAnswerState.prompt.id, answer);
+          return;
+        }
+        if (input === "\x7f" || input === "\b") {
+          promptAnswerState.value = promptAnswerState.value.slice(0, -1);
+          render();
+          return;
+        }
+        const choices = promptAnswerState.prompt.choices ?? [];
+        if (promptAnswerState.value === "" && choices.length > 0 && /^[1-9]$/.test(input)) {
+          const choiceIdx = Number(input) - 1;
+          if (choiceIdx >= 0 && choiceIdx < choices.length) {
+            await submitPromptAnswer(promptAnswerState.prompt.id, choices[choiceIdx]!);
+            return;
+          }
+        }
+        if (!input.startsWith("\x1b") && !/[\x00-\x1f\x7f]/.test(input)) {
+          promptAnswerState.value += input;
+          render();
+        }
+        return;
+      }
+
       // Inline text edit mode (Settings)
       if (textEditState) {
         if (input === "\x1b") {
@@ -929,6 +1091,19 @@ export async function runVoiceTui(
       if (input === "2") {
         activeTab = "settings";
         await refreshSettingsResources();
+        render();
+        return;
+      }
+      if (input === "A") {
+        const oldest = oldestPendingPrompt();
+        if (!oldest) {
+          statusNotice = "No pending prompts";
+          render();
+          return;
+        }
+        activeTab = "inbox";
+        promptAnswerState = { prompt: oldest, value: "", submitting: false };
+        statusNotice = "";
         render();
         return;
       }
@@ -1172,6 +1347,23 @@ export async function runVoiceTui(
         }
         return;
       }
+      if (input === "b") {
+        statusNotice = "Generating briefing…";
+        render();
+        try {
+          const res = await client.briefing({ markHeard: true });
+          const count = res.includedClipIds.length;
+          if (count > 0) {
+            await refresh(`Briefing queued (${count} ${count === 1 ? "clip" : "clips"})`);
+          } else {
+            await refresh("No unheard clips");
+          }
+        } catch (err) {
+          statusNotice = err instanceof Error ? err.message : "Briefing failed";
+          render();
+        }
+        return;
+      }
       if (input === "g") {
         const target =
           view.mode === "threads" ? view.threads[selectedIndex]?.latest : view.clips[selectedIndex];
@@ -1198,7 +1390,7 @@ export async function runVoiceTui(
     process.on("SIGTERM", onSignal);
 
     refreshTimer = setInterval(() => {
-      if (!textEditState && !searchInputActive) {
+      if (!textEditState && !searchInputActive && !promptAnswerState) {
         void refresh();
       }
     }, opts.refreshIntervalMs ?? 2500);

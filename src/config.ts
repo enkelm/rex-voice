@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type { RexVoiceConfig, TtsBackendName, VoiceMode } from "./types.js";
+import type { RexVoiceConfig, SttBackendName, TtsBackendName, VoiceMode } from "./types.js";
 
 export function defaultDataDir(): string {
   const override = process.env.REX_VOICE_DATA_DIR?.trim();
@@ -33,7 +33,6 @@ export function defaultConfig(dataDir = defaultDataDir()): RexVoiceConfig {
         codex: "marius",
         pi: "fantine",
         agy: "cosette",
-        "pi-roam": "alba",
       },
       pocketTtsBin: process.env.REX_VOICE_POCKET_TTS_BIN?.trim() || undefined,
       pocketTtsPort: Number(process.env.REX_VOICE_POCKET_TTS_PORT || 47822),
@@ -44,6 +43,17 @@ export function defaultConfig(dataDir = defaultDataDir()): RexVoiceConfig {
       httpModel: process.env.REX_VOICE_TTS_HTTP_MODEL?.trim() || "kokoro",
       sayVoice: process.env.REX_VOICE_SAY_VOICE?.trim() || undefined,
       sayRate: process.env.REX_VOICE_SAY_RATE ? Number(process.env.REX_VOICE_SAY_RATE) : undefined,
+    },
+    stt: {
+      backend: (process.env.REX_VOICE_STT_BACKEND?.trim() as SttBackendName | "auto") || "auto",
+      idleTimeoutMs: Number(process.env.REX_VOICE_STT_IDLE_TIMEOUT_MS || 180_000),
+      httpUrl: process.env.REX_VOICE_STT_HTTP_URL?.trim() || undefined,
+      httpApiKey: process.env.REX_VOICE_STT_HTTP_API_KEY?.trim() || undefined,
+      httpModel: process.env.REX_VOICE_STT_HTTP_MODEL?.trim() || "whisper-1",
+      localBin: process.env.REX_VOICE_STT_LOCAL_BIN?.trim() || undefined,
+      localModel: process.env.REX_VOICE_STT_LOCAL_MODEL?.trim() || undefined,
+      localPort: Number(process.env.REX_VOICE_STT_LOCAL_PORT || 47824),
+      language: process.env.REX_VOICE_STT_LANGUAGE?.trim() || undefined,
     },
     ntfy: {
       enabled: Boolean(process.env.REX_VOICE_NTFY_TOPIC?.trim()),
@@ -59,6 +69,7 @@ export function defaultConfig(dataDir = defaultDataDir()): RexVoiceConfig {
       maxClips: 500,
       desktopPresenceInAuto: process.env.REX_VOICE_DESKTOP_PRESENCE !== "0",
       desktopIdleThresholdSec: Number(process.env.REX_VOICE_DESKTOP_IDLE_SEC || 300),
+      suppressDuringMicUse: process.env.REX_VOICE_SUPPRESS_DURING_MIC !== "0",
     },
     summarize: {
       maxDirectChars: 320,
@@ -98,6 +109,10 @@ export function loadConfig(configPath = defaultConfigPath()): RexVoiceConfig {
           ...base.tts.agentVoices,
           ...(raw.tts?.agentVoices ?? {}),
         },
+      },
+      stt: {
+        ...base.stt,
+        ...(raw.stt ?? {}),
       },
       ntfy: {
         ...base.ntfy,

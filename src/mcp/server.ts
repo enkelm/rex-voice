@@ -1,17 +1,44 @@
 import type { Readable, Writable } from "node:stream";
+import { CUE_NAMES, isValidCueName } from "../audio/cues.js";
 import type {
+  AskRequest,
+  AskResponse,
+  BriefingRequest,
+  BriefingResponse,
   ClipRecord,
   ClipStatus,
+  CondenseMode,
+  CueRequest,
+  CueResponse,
   DaemonHealth,
+  PresenceSnapshot,
+  PromptRecord,
+  PromptStatus,
+  ReadRequest,
+  ReadResponse,
+  SpeakPriority,
   SpeakRequest,
   SpeakResponse,
+  SpeakStyle,
+  SpeechSegment,
   VoiceMode,
 } from "../types.js";
 
 export interface McpDaemonClient {
   ensureDaemon?(): Promise<boolean>;
   health(): Promise<DaemonHealth | null>;
+  presence?(): Promise<PresenceSnapshot & { ok: boolean }>;
   speak(req: SpeakRequest): Promise<SpeakResponse>;
+  playCue?(req: CueRequest): Promise<CueResponse>;
+  briefing?(req?: BriefingRequest): Promise<BriefingResponse>;
+  read?(req: ReadRequest): Promise<ReadResponse>;
+  ask?(req: AskRequest): Promise<AskResponse>;
+  listPrompts?(filter?: { status?: PromptStatus; limit?: number }): Promise<PromptRecord[]>;
+  respondPrompt?(
+    id: string,
+    answer: string,
+    answeredBy?: string,
+  ): Promise<{ ok: boolean; prompt: PromptRecord }>;
   listClips(filter?: { limit?: number; status?: ClipStatus; agent?: string }): Promise<ClipRecord[]>;
   replay(clipId?: string): Promise<{ ok: boolean; clip?: ClipRecord }>;
   stop(): Promise<{ ok: boolean; stopped: boolean; cleared: number }>;
@@ -49,6 +76,21 @@ const SERVER_INFO = {
 
 const DEFAULT_PROTOCOL_VERSION = "2024-11-05";
 
+const SEGMENT_SCHEMA = {
+  type: "object",
+  properties: {
+    text: { type: "string", description: "Spoken text for this segment." },
+    voice: { type: "string", description: "Optional voice override for this segment." },
+    pauseMs: { type: "number", description: "Optional silence in milliseconds after this segment." },
+    cue: {
+      type: "string",
+      enum: [...CUE_NAMES],
+      description: "Optional earcon played before this segment.",
+    },
+  },
+  required: ["text"],
+};
+
 const TOOLS = [
   {
     name: "voice_reply",
@@ -59,7 +101,7 @@ const TOOLS = [
       properties: {
         text: {
           type: "string",
-          description: "Natural, concise spoken text to read aloud.",
+          description: "Natural, concise spoken text to read aloud (optional when segments is provided).",
         },
         agent: {
           type: "string",
@@ -71,8 +113,36 @@ const TOOLS = [
         },
         priority: {
           type: "string",
-          enum: ["normal", "high"],
-          description: "Queue priority; 'high' inserts at the front of the playback queue.",
+          enum: ["ambient", "normal", "high", "urgent"],
+          description: "Queue priority; 'high' jumps to front, 'urgent' preempts active playback.",
+        },
+        condense: {
+          type: "string",
+          enum: ["auto", "always", "never"],
+          description: "Daemon-side speech condensing mode.",
+        },
+        style: {
+          type: "string",
+          enum: ["memo", "alert", "brief", "verbatim"],
+          description: "Spoken rewriting style when condensing is active.",
+        },
+        cue: {
+          type: "string",
+          enum: [...CUE_NAMES],
+          description: "Optional earcon prepended before speech.",
+        },
+        replaceKey: {
+          type: "string",
+          description: "Coalesce key; replaces any queued clip sharing the same key.",
+        },
+        ttlMs: {
+          type: "number",
+          description: "Drop from live playback if queued longer than ttlMs milliseconds.",
+        },
+        segments: {
+          type: "array",
+          items: SEGMENT_SCHEMA,
+          description: "Multi-segment or multi-voice sequence concatenated into one clip.",
         },
         autoplay: {
           type: "boolean",
@@ -87,19 +157,175 @@ const TOOLS = [
           description: "Optional turn deduplication key to prevent Stop hook double-speaking.",
         },
       },
-      required: ["text"],
+    },
+  },
+  {
+    name: "voice_cue",
+    description: "Play a short non-speech audio earcon (info, success, warn, error, prompt, done).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cue: {
+          type: "string",
+          enum: [...CUE_NAMES],
+          description: "Earcon name to play.",
+        },
+        forcePlay: {
+          type: "boolean",
+          description: "Play locally even when muted or away.",
+        },
+      },
+      required: ["cue"],
+    },
+  },
+  {
+    name: "voice_briefing",
+    description: "Synthesize one spoken catchup recap of unheard clips.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        agent: {
+          type: "string",
+          description: "Filter unheard clips by agent name.",
+        },
+        project: {
+          type: "string",
+          description: "Filter unheard clips by project basename.",
+        },
+        limit: {
+          type: "number",
+          description: "Maximum number of unheard clips to include.",
+        },
+        markHeard: {
+          type: "boolean",
+          description: "Mark included unheard clips as played (default true).",
+        },
+        voice: {
+          type: "string",
+          description: "Optional voice name override.",
+        },
+        autoplay: {
+          type: "boolean",
+          description: "Whether to play automatically after synthesis (default true).",
+        },
+        forceSpeak: {
+          type: "boolean",
+          description: "Play locally even if Rex Speaker is not streaming.",
+        },
+      },
+    },
+  },
+  {
+    name: "voice_ask",
+    description:
+      "Ask the user a spoken question (and send actionable ntfy choice buttons when away). Set wait=true to wait for the answer.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        question: {
+          type: "string",
+          description: "Concise spoken question for the user.",
+        },
+        choices: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional short answer choices (up to 3 become ntfy action buttons).",
+        },
+        timeoutMs: {
+          type: "number",
+          description: "Prompt expiry / wait timeout in milliseconds.",
+        },
+        wait: {
+          type: "boolean",
+          description: "Wait until the user answers or the prompt times out.",
+        },
+        agent: {
+          type: "string",
+          description: "Agent identifier.",
+        },
+        voice: {
+          type: "string",
+          description: "Optional voice name override.",
+        },
+        forceSpeak: {
+          type: "boolean",
+          description: "Play locally even if Rex Speaker is not streaming.",
+        },
+      },
+      required: ["question"],
+    },
+  },
+  {
+    name: "voice_read",
+    description: "Read long-form text, markdown, or a file aloud as a replayable clip.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        text: {
+          type: "string",
+          description: "Inline text or markdown content to read aloud.",
+        },
+        filePath: {
+          type: "string",
+          description: "Path to a local file to read aloud.",
+        },
+        title: {
+          type: "string",
+          description: "Optional title announced and saved with the clip.",
+        },
+        mode: {
+          type: "string",
+          enum: ["full", "summary"],
+          description: "Read full cleaned text or a spoken summary (default 'full').",
+        },
+        voice: {
+          type: "string",
+          description: "Optional voice name override.",
+        },
+        segments: {
+          type: "array",
+          items: SEGMENT_SCHEMA,
+          description: "Explicit pre-split segments to synthesize.",
+        },
+        autoplay: {
+          type: "boolean",
+          description: "Whether to play automatically after synthesis (default true).",
+        },
+        forceSpeak: {
+          type: "boolean",
+          description: "Play locally even if Rex Speaker is not streaming.",
+        },
+        priority: {
+          type: "string",
+          enum: ["ambient", "normal", "high", "urgent"],
+          description: "Queue priority (default 'ambient').",
+        },
+      },
     },
   },
   {
     name: "voice_control",
     description:
-      "Inspect rex-voice status or recent clips, or control playback (replay, stop, skip, mute, unmute, mode, catchup).",
+      "Inspect rex-voice status, presence, clips, or prompts, or control playback (replay, stop, skip, mute, unmute, mode, catchup, respond).",
     inputSchema: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["status", "replay", "stop", "skip", "mute", "unmute", "mode", "catchup", "list"],
+          enum: [
+            "status",
+            "presence",
+            "prompts",
+            "respond",
+            "replay",
+            "stop",
+            "skip",
+            "mute",
+            "unmute",
+            "mode",
+            "catchup",
+            "list",
+          ],
           description: "Control action to execute.",
         },
         mode: {
@@ -117,7 +343,20 @@ const TOOLS = [
         },
         limit: {
           type: "number",
-          description: "Max clips to return when action is 'list'.",
+          description: "Max items to return when action is 'list' or 'prompts'.",
+        },
+        promptId: {
+          type: "string",
+          description: "Prompt ID when action is 'respond'.",
+        },
+        answer: {
+          type: "string",
+          description: "Answer text when action is 'respond'.",
+        },
+        status: {
+          type: "string",
+          enum: ["pending", "answered", "timed_out", "cancelled"],
+          description: "Optional prompt status filter when action is 'prompts'.",
         },
       },
       required: ["action"],
@@ -125,8 +364,56 @@ const TOOLS = [
   },
 ];
 
+const VALID_PRIORITIES = new Set<SpeakPriority>(["ambient", "normal", "high", "urgent"]);
+const VALID_CONDENSE = new Set<CondenseMode>(["auto", "always", "never"]);
+const VALID_STYLES = new Set<SpeakStyle>(["memo", "alert", "brief", "verbatim"]);
+const VALID_PROMPT_STATUSES = new Set<PromptStatus>([
+  "pending",
+  "answered",
+  "timed_out",
+  "cancelled",
+]);
+
 function isValidMode(value: unknown): value is VoiceMode {
   return value === "off" || value === "on" || value === "auto";
+}
+
+function isValidPriority(value: unknown): value is SpeakPriority {
+  return typeof value === "string" && VALID_PRIORITIES.has(value as SpeakPriority);
+}
+
+function isValidCondense(value: unknown): value is CondenseMode {
+  return typeof value === "string" && VALID_CONDENSE.has(value as CondenseMode);
+}
+
+function isValidStyle(value: unknown): value is SpeakStyle {
+  return typeof value === "string" && VALID_STYLES.has(value as SpeakStyle);
+}
+
+function isValidPromptStatus(value: unknown): value is PromptStatus {
+  return typeof value === "string" && VALID_PROMPT_STATUSES.has(value as PromptStatus);
+}
+
+function parseSpeechSegments(raw: unknown): SpeechSegment[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: SpeechSegment[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const seg = entry as Record<string, unknown>;
+    if (typeof seg.text !== "string" || seg.text.trim().length === 0) continue;
+    const item: SpeechSegment = { text: seg.text };
+    if (typeof seg.voice === "string" && seg.voice.trim()) {
+      item.voice = seg.voice.trim();
+    }
+    if (typeof seg.pauseMs === "number" && Number.isFinite(seg.pauseMs)) {
+      item.pauseMs = seg.pauseMs;
+    }
+    if (isValidCueName(seg.cue)) {
+      item.cue = seg.cue;
+    }
+    out.push(item);
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 export class VoiceMcpServer {
@@ -360,18 +647,41 @@ export class VoiceMcpServer {
       await this.ensureDaemonReady();
 
       if (toolName === "voice_reply") {
-        if (typeof args.text !== "string" || args.text.trim().length === 0) {
+        const segments = parseSpeechSegments(args.segments);
+        const text = typeof args.text === "string" ? args.text : "";
+        if (text.trim().length === 0 && !segments) {
           return {
-            content: [{ type: "text", text: "Missing required argument: text" }],
+            content: [{ type: "text", text: "Missing required argument: text (or segments)" }],
+            isError: true,
+          };
+        }
+
+        if (args.cue !== undefined && !isValidCueName(args.cue)) {
+          return {
+            content: [
+              { type: "text", text: `Invalid cue (expected one of: ${CUE_NAMES.join(", ")})` },
+            ],
             isError: true,
           };
         }
 
         const response = await this.daemon.speak({
-          text: args.text,
+          text,
           agent: typeof args.agent === "string" ? args.agent : "agent",
           voice: typeof args.voice === "string" ? args.voice : undefined,
-          priority: args.priority === "high" ? "high" : "normal",
+          priority: isValidPriority(args.priority) ? args.priority : "normal",
+          condense: isValidCondense(args.condense) ? args.condense : undefined,
+          style: isValidStyle(args.style) ? args.style : undefined,
+          cue: isValidCueName(args.cue) ? args.cue : undefined,
+          replaceKey:
+            typeof args.replaceKey === "string" && args.replaceKey.trim()
+              ? args.replaceKey.trim()
+              : undefined,
+          ttlMs:
+            typeof args.ttlMs === "number" && Number.isFinite(args.ttlMs) && args.ttlMs > 0
+              ? args.ttlMs
+              : undefined,
+          segments,
           autoplay: typeof args.autoplay === "boolean" ? args.autoplay : true,
           forceSpeak: typeof args.forceSpeak === "boolean" ? args.forceSpeak : undefined,
           turnKey: typeof args.turnKey === "string" ? args.turnKey : undefined,
@@ -381,6 +691,118 @@ export class VoiceMcpServer {
           cwd: this.cwd,
         });
 
+        return {
+          content: [{ type: "text", text: JSON.stringify(response, null, 2) }],
+        };
+      }
+
+      if (toolName === "voice_cue") {
+        if (!isValidCueName(args.cue)) {
+          return {
+            content: [
+              { type: "text", text: `Invalid or missing cue (expected one of: ${CUE_NAMES.join(", ")})` },
+            ],
+            isError: true,
+          };
+        }
+        if (!this.daemon.playCue) {
+          throw new Error("Daemon client does not support playCue");
+        }
+        const response = await this.daemon.playCue({
+          cue: args.cue,
+          blockId: this.env.REX_BLOCK?.trim() || undefined,
+          forcePlay: typeof args.forcePlay === "boolean" ? args.forcePlay : undefined,
+        });
+        return {
+          content: [{ type: "text", text: JSON.stringify(response, null, 2) }],
+        };
+      }
+
+      if (toolName === "voice_briefing") {
+        if (!this.daemon.briefing) {
+          throw new Error("Daemon client does not support briefing");
+        }
+        const response = await this.daemon.briefing({
+          agent: typeof args.agent === "string" ? args.agent : undefined,
+          project: typeof args.project === "string" ? args.project : undefined,
+          limit:
+            typeof args.limit === "number" && Number.isFinite(args.limit) && args.limit > 0
+              ? Math.floor(args.limit)
+              : undefined,
+          markHeard: typeof args.markHeard === "boolean" ? args.markHeard : undefined,
+          voice: typeof args.voice === "string" ? args.voice : undefined,
+          autoplay: typeof args.autoplay === "boolean" ? args.autoplay : undefined,
+          forceSpeak: typeof args.forceSpeak === "boolean" ? args.forceSpeak : undefined,
+        });
+        return {
+          content: [{ type: "text", text: JSON.stringify(response, null, 2) }],
+        };
+      }
+
+      if (toolName === "voice_ask") {
+        if (typeof args.question !== "string" || args.question.trim().length === 0) {
+          return {
+            content: [{ type: "text", text: "Missing required argument: question" }],
+            isError: true,
+          };
+        }
+        if (!this.daemon.ask) {
+          throw new Error("Daemon client does not support ask");
+        }
+        const choices = Array.isArray(args.choices)
+          ? args.choices
+              .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+              .map((c) => c.trim())
+          : undefined;
+        const response = await this.daemon.ask({
+          question: args.question,
+          choices: choices && choices.length > 0 ? choices : undefined,
+          timeoutMs:
+            typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) && args.timeoutMs > 0
+              ? args.timeoutMs
+              : undefined,
+          wait: typeof args.wait === "boolean" ? args.wait : undefined,
+          agent: typeof args.agent === "string" ? args.agent : "agent",
+          voice: typeof args.voice === "string" ? args.voice : undefined,
+          forceSpeak: typeof args.forceSpeak === "boolean" ? args.forceSpeak : undefined,
+          sessionId: this.env.REX_SESSION?.trim() || undefined,
+          blockId: this.env.REX_BLOCK?.trim() || undefined,
+          cwd: this.cwd,
+        });
+        return {
+          content: [{ type: "text", text: JSON.stringify(response, null, 2) }],
+        };
+      }
+
+      if (toolName === "voice_read") {
+        const segments = parseSpeechSegments(args.segments);
+        const text = typeof args.text === "string" ? args.text : undefined;
+        const filePath = typeof args.filePath === "string" ? args.filePath : undefined;
+        if ((!text || !text.trim()) && (!filePath || !filePath.trim()) && !segments) {
+          return {
+            content: [
+              { type: "text", text: "Missing required argument: text, filePath, or segments" },
+            ],
+            isError: true,
+          };
+        }
+        if (!this.daemon.read) {
+          throw new Error("Daemon client does not support read");
+        }
+        const response = await this.daemon.read({
+          text,
+          filePath,
+          title: typeof args.title === "string" ? args.title : undefined,
+          mode: args.mode === "summary" || args.mode === "full" ? args.mode : undefined,
+          voice: typeof args.voice === "string" ? args.voice : undefined,
+          segments,
+          autoplay: typeof args.autoplay === "boolean" ? args.autoplay : undefined,
+          forceSpeak: typeof args.forceSpeak === "boolean" ? args.forceSpeak : undefined,
+          priority: isValidPriority(args.priority) ? args.priority : undefined,
+          sessionId: this.env.REX_SESSION?.trim() || undefined,
+          blockId: this.env.REX_BLOCK?.trim() || undefined,
+          cwd: this.cwd,
+        });
         return {
           content: [{ type: "text", text: JSON.stringify(response, null, 2) }],
         };
@@ -400,6 +822,40 @@ export class VoiceMcpServer {
           case "status":
             payload = await this.daemon.health();
             break;
+          case "presence":
+            if (!this.daemon.presence) {
+              throw new Error("Daemon client does not support presence");
+            }
+            payload = await this.daemon.presence();
+            break;
+          case "prompts": {
+            if (!this.daemon.listPrompts) {
+              throw new Error("Daemon client does not support listPrompts");
+            }
+            const limit =
+              typeof args.limit === "number" && Number.isFinite(args.limit) ? args.limit : undefined;
+            const status = isValidPromptStatus(args.status) ? args.status : undefined;
+            const prompts = await this.daemon.listPrompts({ status, limit });
+            payload = { prompts };
+            break;
+          }
+          case "respond": {
+            if (!this.daemon.respondPrompt) {
+              throw new Error("Daemon client does not support respondPrompt");
+            }
+            const promptId = typeof args.promptId === "string" ? args.promptId.trim() : "";
+            const answer = typeof args.answer === "string" ? args.answer.trim() : "";
+            if (!promptId || !answer) {
+              return {
+                content: [
+                  { type: "text", text: "Missing required arguments: promptId and answer" },
+                ],
+                isError: true,
+              };
+            }
+            payload = await this.daemon.respondPrompt(promptId, answer, "mcp");
+            break;
+          }
           case "replay":
             payload = await this.daemon.replay(
               typeof args.clipId === "string" ? args.clipId : undefined,

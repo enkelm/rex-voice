@@ -67,20 +67,23 @@ test("fixWavHeader repairs streamed WAV placeholder chunk sizes (2_000_000_000)"
   assert.equal(parseWavDurationMs(fixed), 500);
 });
 
-test("listAudioDevices returns CoreAudio output devices including Rex Speaker on this Mac", async (t) => {
+test("listAudioDevices returns CoreAudio output devices on macOS", async (t) => {
   if (process.platform !== "darwin" || !resolveNativePlayerBin()) {
     t.skip("Native macOS player binary not present");
     return;
   }
   const devices = await listAudioDevices();
-  assert.ok(devices.length > 0, "Expected at least one CoreAudio output device");
+  if (devices.length === 0) {
+    t.skip("No CoreAudio output devices available in this environment");
+    return;
+  }
+  assert.ok(
+    devices.every((d) => typeof d.id === "number" && typeof d.name === "string" && d.name.length > 0),
+    "Expected each device to include a numeric id and non-empty name",
+  );
   assert.ok(
     devices.some((d) => d.isDefault),
     "Expected one default output device",
-  );
-  assert.ok(
-    devices.some((d) => d.name === "Rex Speaker"),
-    `Expected Rex Speaker in device list, got: ${devices.map((d) => d.name).join(", ")}`,
   );
 });
 
@@ -89,6 +92,12 @@ test("AudioPlayer plays short silent WAV cleanly via native player", async (t) =
     t.skip("Native macOS player binary not present");
     return;
   }
+  const devices = await listAudioDevices();
+  if (devices.length === 0) {
+    t.skip("No CoreAudio output devices available in this environment");
+    return;
+  }
+  const preferredDevice = devices.find((d) => d.name === "Rex Speaker")?.name;
   const dir = await mkdtemp(join(tmpdir(), "rex-voice-play-silent-"));
   try {
     const wavPath = join(dir, "short.wav");
@@ -96,7 +105,7 @@ test("AudioPlayer plays short silent WAV cleanly via native player", async (t) =
 
     const player = new AudioPlayer();
     assert.equal(player.isPlaying(), false);
-    await player.play(wavPath, { device: "Rex Speaker" });
+    await player.play(wavPath, preferredDevice ? { device: preferredDevice } : undefined);
     assert.equal(player.isPlaying(), false);
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -108,6 +117,12 @@ test("AudioPlayer stop() and AbortSignal cleanly cancel active playback", async 
     t.skip("Native macOS player binary not present");
     return;
   }
+  const devices = await listAudioDevices();
+  if (devices.length === 0) {
+    t.skip("No CoreAudio output devices available in this environment");
+    return;
+  }
+  const preferredDevice = devices.find((d) => d.name === "Rex Speaker")?.name;
   const dir = await mkdtemp(join(tmpdir(), "rex-voice-play-cancel-"));
   try {
     const wavPath = join(dir, "long-silent.wav");
@@ -116,7 +131,7 @@ test("AudioPlayer stop() and AbortSignal cleanly cancel active playback", async 
     // Test explicit stop()
     const player = new AudioPlayer();
     const start1 = Date.now();
-    const p1 = player.play(wavPath, { device: "Rex Speaker" });
+    const p1 = player.play(wavPath, preferredDevice ? { device: preferredDevice } : undefined);
     await new Promise((r) => setTimeout(r, 150));
     assert.equal(player.isPlaying(), true);
     player.stop();
@@ -127,7 +142,10 @@ test("AudioPlayer stop() and AbortSignal cleanly cancel active playback", async 
     // Test AbortSignal cancellation
     const controller = new AbortController();
     const start2 = Date.now();
-    const p2 = player.play(wavPath, { device: "Rex Speaker", signal: controller.signal });
+    const p2 = player.play(wavPath, {
+      ...(preferredDevice ? { device: preferredDevice } : {}),
+      signal: controller.signal,
+    });
     await new Promise((r) => setTimeout(r, 150));
     assert.equal(player.isPlaying(), true);
     controller.abort();

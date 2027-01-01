@@ -19,6 +19,7 @@ struct DesktopPresenceInfo: Codable {
     let externalDisplays: Int
     let anyDisplayAwake: Bool
     let idleSeconds: Int?
+    let micInUse: Bool
 }
 
 func getDefaultOutputDeviceID() -> AudioDeviceID {
@@ -40,10 +41,10 @@ func getDefaultOutputDeviceID() -> AudioDeviceID {
     return status == noErr ? deviceID : 0
 }
 
-func getOutputChannelCount(deviceID: AudioDeviceID) -> Int {
+func getChannelCount(deviceID: AudioDeviceID, scope: AudioObjectPropertyScope) -> Int {
     var address = AudioObjectPropertyAddress(
         mSelector: kAudioDevicePropertyStreamConfiguration,
-        mScope: kAudioDevicePropertyScopeOutput,
+        mScope: scope,
         mElement: kAudioObjectPropertyElementMain
     )
     var size: UInt32 = 0
@@ -67,22 +68,15 @@ func getOutputChannelCount(deviceID: AudioDeviceID) -> Int {
     return totalChannels
 }
 
-func getDeviceName(deviceID: AudioDeviceID) -> String? {
-    var address = AudioObjectPropertyAddress(
-        mSelector: kAudioObjectPropertyName,
-        mScope: kAudioObjectPropertyScopeGlobal,
-        mElement: kAudioObjectPropertyElementMain
-    )
-    var cfName: Unmanaged<CFString>?
-    var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-    let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &cfName)
-    guard status == noErr, let unwrapped = cfName else {
-        return nil
-    }
-    return unwrapped.takeRetainedValue() as String
+func getOutputChannelCount(deviceID: AudioDeviceID) -> Int {
+    return getChannelCount(deviceID: deviceID, scope: kAudioDevicePropertyScopeOutput)
 }
 
-func listOutputDevices() -> [AudioDeviceInfo] {
+func getInputChannelCount(deviceID: AudioDeviceID) -> Int {
+    return getChannelCount(deviceID: deviceID, scope: kAudioObjectPropertyScopeInput)
+}
+
+func getAllAudioDeviceIDs() -> [AudioDeviceID] {
     var address = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyDevices,
         mScope: kAudioObjectPropertyScopeGlobal,
@@ -111,7 +105,45 @@ func listOutputDevices() -> [AudioDeviceInfo] {
     ) == noErr else {
         return []
     }
+    return deviceIDs
+}
 
+func isAnyInputDeviceRunning() -> Bool {
+    let deviceIDs = getAllAudioDeviceIDs()
+    for id in deviceIDs {
+        guard getInputChannelCount(deviceID: id) > 0 else { continue }
+        var isRunning: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectGetPropertyData(id, &address, 0, nil, &size, &isRunning)
+        if status == noErr && isRunning != 0 {
+            return true
+        }
+    }
+    return false
+}
+
+func getDeviceName(deviceID: AudioDeviceID) -> String? {
+    var address = AudioObjectPropertyAddress(
+        mSelector: kAudioObjectPropertyName,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+    var cfName: Unmanaged<CFString>?
+    var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+    let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &cfName)
+    guard status == noErr, let unwrapped = cfName else {
+        return nil
+    }
+    return unwrapped.takeRetainedValue() as String
+}
+
+func listOutputDevices() -> [AudioDeviceInfo] {
+    let deviceIDs = getAllAudioDeviceIDs()
     let defaultID = getDefaultOutputDeviceID()
     var results: [AudioDeviceInfo] = []
     for id in deviceIDs {
@@ -233,7 +265,8 @@ func queryDesktopPresence() -> DesktopPresenceInfo {
         onlineDisplays: onlineDisplays,
         externalDisplays: externalDisplays,
         anyDisplayAwake: anyDisplayAwake,
-        idleSeconds: idleSeconds
+        idleSeconds: idleSeconds,
+        micInUse: isAnyInputDeviceRunning()
     )
 }
 

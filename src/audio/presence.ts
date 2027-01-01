@@ -1,6 +1,10 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import type { DesktopPresenceAdapter, DesktopPresenceStatus } from "../types.js";
+import type {
+  DesktopPresenceAdapter,
+  DesktopPresenceOptions,
+  DesktopPresenceStatus,
+} from "../types.js";
 import { resolveNativePlayerBin } from "./player.js";
 
 const execFileAsync = promisify(execFile);
@@ -15,6 +19,7 @@ export interface DesktopPresenceProbeOptions {
   platform?: NodeJS.Platform;
   nativePlayerBin?: string;
   idleThresholdSec?: number;
+  suppressDuringMicUse?: boolean;
   cacheTtlMs?: number;
   timeoutMs?: number;
   runner?: PresenceCommandRunner;
@@ -28,6 +33,7 @@ export interface RawDesktopSignals {
   externalDisplays?: number;
   anyDisplayAwake?: boolean;
   idleSeconds?: number;
+  micInUse?: boolean;
 }
 
 const DEFAULT_IDLE_THRESHOLD_SEC = 300;
@@ -43,12 +49,21 @@ export const UNSUPPORTED_PRESENCE: DesktopPresenceStatus = {
 };
 
 /**
- * Evaluate raw macOS display, clamshell, lock, and HID idle signals into a single presence verdict.
+ * Evaluate raw macOS display, clamshell, lock, mic-in-use, and HID idle signals into a single presence verdict.
  */
 export function evaluateDesktopPresence(
   raw: RawDesktopSignals,
-  idleThresholdSec = DEFAULT_IDLE_THRESHOLD_SEC,
+  opts?: number | DesktopPresenceOptions,
 ): DesktopPresenceStatus {
+  const idleThresholdSec =
+    typeof opts === "number"
+      ? opts
+      : (opts?.idleThresholdSec ?? DEFAULT_IDLE_THRESHOLD_SEC);
+  const suppressDuringMicUse =
+    typeof opts === "object" && opts !== null && opts.suppressDuringMicUse !== undefined
+      ? opts.suppressDuringMicUse
+      : true;
+
   const base = {
     available: true,
     screenLocked: raw.screenLocked,
@@ -58,6 +73,7 @@ export function evaluateDesktopPresence(
     ...(raw.externalDisplays !== undefined ? { externalDisplays: raw.externalDisplays } : {}),
     ...(raw.anyDisplayAwake !== undefined ? { anyDisplayAwake: raw.anyDisplayAwake } : {}),
     ...(raw.idleSeconds !== undefined ? { idleSeconds: raw.idleSeconds } : {}),
+    ...(raw.micInUse !== undefined ? { micInUse: raw.micInUse } : {}),
   };
 
   if (raw.screenLocked) {
@@ -71,6 +87,9 @@ export function evaluateDesktopPresence(
   }
   if (raw.lidClosed === true && raw.externalDisplays === 0) {
     return { ...base, active: false, reason: "lid-closed" };
+  }
+  if (suppressDuringMicUse && raw.micInUse === true) {
+    return { ...base, active: false, reason: "mic-in-use" };
   }
   if (raw.idleSeconds !== undefined && raw.idleSeconds >= idleThresholdSec) {
     return { ...base, active: false, reason: "idle" };
@@ -102,6 +121,7 @@ export function parseNativePresenceJson(stdout: string): RawDesktopSignals | nul
       ...(typeof parsed.idleSeconds === "number" && Number.isFinite(parsed.idleSeconds)
         ? { idleSeconds: Math.floor(parsed.idleSeconds) }
         : {}),
+      ...(typeof parsed.micInUse === "boolean" ? { micInUse: parsed.micInUse } : {}),
     };
   } catch {
     return null;
@@ -169,6 +189,7 @@ export class DesktopPresenceProbe implements DesktopPresenceAdapter {
   private readonly platform: NodeJS.Platform;
   private readonly nativePlayerBin?: string;
   private idleThresholdSec: number;
+  private suppressDuringMicUse: boolean;
   private readonly cacheTtlMs: number;
   private readonly timeoutMs: number;
   private readonly runner: PresenceCommandRunner;
@@ -180,6 +201,7 @@ export class DesktopPresenceProbe implements DesktopPresenceAdapter {
     this.platform = opts.platform ?? process.platform;
     this.nativePlayerBin = opts.nativePlayerBin;
     this.idleThresholdSec = opts.idleThresholdSec ?? DEFAULT_IDLE_THRESHOLD_SEC;
+    this.suppressDuringMicUse = opts.suppressDuringMicUse ?? true;
     this.cacheTtlMs = opts.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.customRunner = Boolean(opts.runner);
@@ -193,26 +215,45 @@ export class DesktopPresenceProbe implements DesktopPresenceAdapter {
     }
   }
 
-  async getStatus(overrideIdleThresholdSec?: number): Promise<DesktopPresenceStatus> {
+  setSuppressDuringMicUse(enabled: boolean): void {
+    this.suppressDuringMicUse = enabled;
+    this.cached = undefined;
+  }
+
+  async getStatus(override?: number | DesktopPresenceOptions): Promise<DesktopPresenceStatus> {
     if (this.platform !== "darwin") {
       return { ...UNSUPPORTED_PRESENCE };
     }
 
-    const thresholdSec =
-      overrideIdleThresholdSec && overrideIdleThresholdSec > 0
-        ? overrideIdleThresholdSec
-        : this.idleThresholdSec;
+    let thresholdSec = this.idleThresholdSec;
+    let suppressDuringMicUse = this.suppressDuringMicUse;
+    if (typeof override === "number") {
+      if (override > 0) thresholdSec = override;
+    } else if (override) {
+      if (override.idleThresholdSec && override.idleThresholdSec > 0) {
+        thresholdSec = override.idleThresholdSec;
+      }
+      if (override.suppressDuringMicUse !== undefined) {
+        suppressDuringMicUse = override.suppressDuringMicUse;
+      }
+    }
+
+    const evalOpts: DesktopPresenceOptions = {
+      idleThresholdSec: thresholdSec,
+      suppressDuringMicUse,
+    };
 
     if (
       this.cached &&
-      overrideIdleThresholdSec === undefined &&
+      override === undefined &&
       Date.now() - this.cached.at < this.cacheTtlMs
     ) {
       return { ...this.cached.status };
     }
 
     // Prefer the compiled native macOS helper (`bin/rex-voice-play --presence`) which inspects
-    // CGSession lock, IOKit clamshell lid state, CoreGraphics online/asleep displays, and HID idle.
+    // CGSession lock, IOKit clamshell lid state, CoreGraphics online/asleep displays,
+    // CoreAudio input device activity, and HID idle.
     const nativeBin = this.customRunner
       ? this.nativePlayerBin
       : resolveNativePlayerBin(this.nativePlayerBin);
@@ -221,8 +262,10 @@ export class DesktopPresenceProbe implements DesktopPresenceAdapter {
         const { stdout } = await this.runner(nativeBin, ["--presence"], this.timeoutMs);
         const raw = parseNativePresenceJson(stdout);
         if (raw) {
-          const status = evaluateDesktopPresence(raw, thresholdSec);
-          this.cached = { status, at: Date.now() };
+          const status = evaluateDesktopPresence(raw, evalOpts);
+          if (override === undefined) {
+            this.cached = { status, at: Date.now() };
+          }
           return { ...status };
         }
       } catch {
@@ -250,10 +293,12 @@ export class DesktopPresenceProbe implements DesktopPresenceAdapter {
           onConsole: consoleState.onConsole,
           idleSeconds,
         },
-        thresholdSec,
+        evalOpts,
       );
 
-      this.cached = { status, at: Date.now() };
+      if (override === undefined) {
+        this.cached = { status, at: Date.now() };
+      }
       return { ...status };
     } catch {
       return { ...UNSUPPORTED_PRESENCE };

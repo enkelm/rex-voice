@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process";
-import type { SummarizeConfig } from "../types.js";
+import type { CondenseMode, SpeakStyle, SummarizeConfig } from "../types.js";
 
 const DEFAULT_MAX_DIRECT_CHARS = 320;
 const DEFAULT_MAX_SPOKEN_CHARS = 420;
+const DEFAULT_ALERT_MAX_SPOKEN_CHARS = 180;
+const DEFAULT_BRIEF_MAX_SPOKEN_CHARS = 600;
 const DEFAULT_SUMMARIZER_TIMEOUT_MS = 8000;
 const MAX_LLM_INPUT_CHARS = 6000;
 
@@ -19,6 +21,23 @@ export const DEFAULT_VOICE_MEMO_PROMPT = [
   "The audio test worked and played cleanly through your speakers. Automatic replies are still set to archive silently when you're away. Want me to switch it so replies play out loud locally?",
 ].join("\n");
 
+export const DEFAULT_ALERT_PROMPT = [
+  "Rewrite the message as an ultra-short, urgency-first spoken alert for text-to-speech.",
+  "Guidelines:",
+  "- Exactly 1 short sentence, under 180 characters.",
+  "- Lead with the critical status or action needed (e.g., \"Build failed on auth tests.\" or \"PR ready for review.\").",
+  "- Drop all IDs, hashes, filenames, paths, ports, PIDs, flags, config keys, and code identifiers.",
+  "- Plain spoken text only: no markdown, no bullets, no quotes, no preamble.",
+].join("\n");
+
+export const DEFAULT_BRIEF_PROMPT = [
+  "Rewrite the message as a crisp spoken status digest for text-to-speech.",
+  "Guidelines:",
+  "- 2 to 4 clear, natural spoken sentences summarizing the key findings, changes, or status from logs, diffs, or reports.",
+  "- Drop raw IDs, hashes, full file paths, ports, PIDs, and formatting noise; refer to components in plain English.",
+  "- Plain spoken text only: no markdown, no bullets, no quotes, no preamble.",
+].join("\n");
+
 export function extractSpokenBlock(rawText: string): string | undefined {
   const matches = Array.from(rawText.matchAll(/<spoken(?:\s[^>]*)?>([\s\S]*?)<\/spoken>/gi));
   if (matches.length === 0) return undefined;
@@ -29,7 +48,7 @@ export function extractSpokenBlock(rawText: string): string | undefined {
   return parts.join(" ");
 }
 
-function decodeHtmlEntities(text: string): string {
+export function decodeHtmlEntities(text: string): string {
   return text
     .replace(/&nbsp;/gi, " ")
     .replace(/&amp;/gi, "&")
@@ -39,7 +58,7 @@ function decodeHtmlEntities(text: string): string {
     .replace(/&#39;|&apos;/gi, "'");
 }
 
-function collapseAbsolutePaths(text: string): string {
+export function collapseAbsolutePaths(text: string): string {
   // Windows absolute paths: C:\Users\foo\bar.ts -> bar.ts
   let out = text.replace(
     /(?<![A-Za-z0-9_])[A-Za-z]:\\(?:[^\\\s`'"()[\]{},;<>]+\\)+([^\\\s`'"()[\]{},;<>:]+)(?::\d+(?::\d+)?)?/g,
@@ -53,7 +72,7 @@ function collapseAbsolutePaths(text: string): string {
   return out;
 }
 
-function trimToSentenceBoundary(text: string, maxChars: number): string {
+export function trimToSentenceBoundary(text: string, maxChars: number): string {
   const cleaned = text.trim();
   if (cleaned.length <= maxChars) return cleaned;
   if (maxChars <= 3) return cleaned.slice(0, Math.max(0, maxChars));
@@ -359,21 +378,48 @@ function extractChatCompletionText(payload: unknown): string | undefined {
   return undefined;
 }
 
-async function runHttpSummarizer(
+export interface CallSummarizerOptions {
+  maxTokens?: number;
+  timeoutMs?: number;
+}
+
+export async function callSummarizerLlm(
   config: Partial<SummarizeConfig>,
-  rawText: string,
-  timeoutMs = DEFAULT_SUMMARIZER_TIMEOUT_MS,
+  systemPrompt: string,
+  userContent: string,
+  opts?: CallSummarizerOptions,
 ): Promise<string | undefined> {
+  const timeoutMs =
+    opts?.timeoutMs && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+      ? opts.timeoutMs
+      : config.timeoutMs && Number.isFinite(config.timeoutMs) && config.timeoutMs > 0
+        ? config.timeoutMs
+        : DEFAULT_SUMMARIZER_TIMEOUT_MS;
+  const maxTokens =
+    opts?.maxTokens && Number.isFinite(opts.maxTokens) && opts.maxTokens > 0
+      ? Math.round(opts.maxTokens)
+      : 180;
+
+  const command = config.command?.trim();
+  if (command) {
+    const summarized = await runExternalSummarizer(command, userContent, timeoutMs);
+    if (summarized) {
+      const cleaned = cleanLlmVoiceOutput(summarized);
+      if (cleaned.length > 0) {
+        return cleaned;
+      }
+    }
+  }
+
   const url = config.url?.trim();
   const model = config.model?.trim();
   if (!url || !model) return undefined;
 
   const endpoint = resolveChatCompletionsUrl(url);
-  const systemPrompt = config.prompt?.trim() || DEFAULT_VOICE_MEMO_PROMPT;
   const boundedInput =
-    rawText.length > MAX_LLM_INPUT_CHARS
-      ? `${rawText.slice(0, MAX_LLM_INPUT_CHARS)}\n[truncated]`
-      : rawText;
+    userContent.length > MAX_LLM_INPUT_CHARS
+      ? `${userContent.slice(0, MAX_LLM_INPUT_CHARS)}\n[truncated]`
+      : userContent;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -394,14 +440,11 @@ async function runHttpSummarizer(
       body: JSON.stringify({
         model,
         temperature: 0.2,
-        max_tokens: 180,
+        max_tokens: maxTokens,
         chat_template_kwargs: { enable_thinking: false },
         messages: [
           { role: "system", content: systemPrompt },
-          {
-            role: "user",
-            content: `Rewrite this assistant reply as a short spoken voice memo:\n\n${boundedInput}`,
-          },
+          { role: "user", content: boundedInput },
         ],
       }),
     });
@@ -419,40 +462,89 @@ async function runHttpSummarizer(
   }
 }
 
+export interface CondenseOptions {
+  mode?: CondenseMode;
+  style?: SpeakStyle;
+}
+
+function defaultPromptForStyle(style: SpeakStyle): string {
+  if (style === "alert") return DEFAULT_ALERT_PROMPT;
+  if (style === "brief") return DEFAULT_BRIEF_PROMPT;
+  return DEFAULT_VOICE_MEMO_PROMPT;
+}
+
+function defaultMaxTokensForStyle(style: SpeakStyle): number {
+  if (style === "alert") return 90;
+  if (style === "brief") return 280;
+  return 180;
+}
+
+function resolveMaxSpokenChars(style: SpeakStyle, config?: Partial<SummarizeConfig>): number {
+  const configured = config?.maxSpokenChars;
+  if (style === "alert") {
+    return configured !== undefined
+      ? Math.min(configured, DEFAULT_ALERT_MAX_SPOKEN_CHARS)
+      : DEFAULT_ALERT_MAX_SPOKEN_CHARS;
+  }
+  if (style === "brief") {
+    return configured !== undefined
+      ? Math.max(configured, DEFAULT_BRIEF_MAX_SPOKEN_CHARS)
+      : DEFAULT_BRIEF_MAX_SPOKEN_CHARS;
+  }
+  return configured ?? DEFAULT_MAX_SPOKEN_CHARS;
+}
+
+function formatUserPromptForStyle(style: SpeakStyle, rawText: string): string {
+  if (style === "alert") {
+    return `Rewrite this message as a single urgent spoken alert:\n\n${rawText}`;
+  }
+  if (style === "brief") {
+    return `Rewrite this message as a concise spoken status digest:\n\n${rawText}`;
+  }
+  return `Rewrite this assistant reply as a short spoken voice memo:\n\n${rawText}`;
+}
+
 export async function condenseForSpeech(
   rawText: string,
   config?: Partial<SummarizeConfig>,
+  opts?: CondenseOptions,
 ): Promise<string> {
   if (!rawText || !rawText.trim()) return "";
+
+  const mode: CondenseMode = opts?.mode ?? "auto";
+  const style: SpeakStyle = opts?.style ?? "memo";
+
+  if (mode === "never") {
+    return rawText.trim();
+  }
 
   const spoken = extractSpokenBlock(rawText);
   if (spoken !== undefined) {
     return spoken;
   }
 
+  if (style === "verbatim") {
+    return rawText.trim();
+  }
+
   const maxDirectChars = config?.maxDirectChars ?? DEFAULT_MAX_DIRECT_CHARS;
-  const maxSpokenChars = config?.maxSpokenChars ?? DEFAULT_MAX_SPOKEN_CHARS;
-  const timeoutMs =
-    config?.timeoutMs && Number.isFinite(config.timeoutMs) && config.timeoutMs > 0
-      ? config.timeoutMs
-      : DEFAULT_SUMMARIZER_TIMEOUT_MS;
-  const command = config?.command?.trim();
-  const httpUrl = config?.url?.trim();
-  const httpModel = config?.model?.trim();
+  const maxSpokenChars = resolveMaxSpokenChars(style, config);
+  const effectiveMaxDirectChars =
+    style === "alert" ? Math.min(maxDirectChars, maxSpokenChars) : maxDirectChars;
 
-  if (needsVoiceRewrite(rawText, maxDirectChars)) {
-    if (command) {
-      const summarized = await runExternalSummarizer(command, rawText, timeoutMs);
-      if (summarized) {
-        const cleaned = cleanLlmVoiceOutput(summarized);
-        if (cleaned.length > 0) {
-          return trimToSentenceBoundary(cleaned, maxSpokenChars);
-        }
-      }
-    }
+  const shouldSummarize =
+    mode === "always" || needsVoiceRewrite(rawText, effectiveMaxDirectChars);
 
-    if (httpUrl && httpModel) {
-      const summarized = await runHttpSummarizer(config ?? {}, rawText, timeoutMs);
+  if (shouldSummarize && config) {
+    const hasSummarizer = Boolean(
+      config.command?.trim() || (config.url?.trim() && config.model?.trim()),
+    );
+    if (hasSummarizer) {
+      const systemPrompt = config.prompt?.trim() || defaultPromptForStyle(style);
+      const userContent = formatUserPromptForStyle(style, rawText);
+      const summarized = await callSummarizerLlm(config, systemPrompt, userContent, {
+        maxTokens: defaultMaxTokensForStyle(style),
+      });
       if (summarized) {
         return trimToSentenceBoundary(summarized, maxSpokenChars);
       }

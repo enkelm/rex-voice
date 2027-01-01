@@ -8,9 +8,13 @@ import { describe, it } from "node:test";
 import { defaultConfig } from "../config.js";
 import type { SpeakRequest, SpeakResponse } from "../types.js";
 import {
+  callSummarizerLlm,
   cleanLlmVoiceOutput,
   condenseForSpeech,
   condenseForSpeechDeterministic,
+  DEFAULT_ALERT_PROMPT,
+  DEFAULT_BRIEF_PROMPT,
+  DEFAULT_VOICE_MEMO_PROMPT,
   needsVoiceRewrite,
   resolveChatCompletionsUrl,
 } from "./condense.js";
@@ -190,6 +194,118 @@ export function hiddenCode() {
         maxDirectChars: 320,
       });
       assert.equal(fallback, "Updated engine.ts cleanly.");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("supports mode never, always, auto and style memo, alert, brief, verbatim", async () => {
+    const receivedBodies: Array<{
+      model?: string;
+      messages?: Array<{ role: string; content: string }>;
+    }> = [];
+    let replyContent = "Alert: build failed on auth tests.";
+
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        try {
+          receivedBodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        } catch {
+          // ignore
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            choices: [{ message: { role: "assistant", content: replyContent } }],
+          }),
+        );
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const { port } = server.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${port}/v1`;
+    const llmConfig = { url: baseUrl, model: "qwen3-4b", maxDirectChars: 320, maxSpokenChars: 420 };
+
+    try {
+      // mode: "never" returns rawText.trim() directly and does NOT extract <spoken> or call LLM.
+      const rawWithSpoken = "  Updated `src/app.ts`.\n<spoken>Short version.</spoken>  ";
+      assert.equal(
+        await condenseForSpeech(rawWithSpoken, llmConfig, { mode: "never" }),
+        rawWithSpoken.trim(),
+      );
+      assert.equal(receivedBodies.length, 0);
+
+      // style: "verbatim" still extracts <spoken> when mode !== "never", otherwise returns rawText.trim().
+      assert.equal(
+        await condenseForSpeech(rawWithSpoken, llmConfig, { mode: "auto", style: "verbatim" }),
+        "Short version.",
+      );
+      const rawMarkdown = "  ## Heading\n`const x = 1;`  ";
+      assert.equal(
+        await condenseForSpeech(rawMarkdown, llmConfig, { mode: "always", style: "verbatim" }),
+        rawMarkdown.trim(),
+      );
+      assert.equal(receivedBodies.length, 0);
+
+      // mode: "always" invokes LLM even on short plain prose that needsVoiceRewrite() would skip.
+      replyContent = "Build failed on auth tests.";
+      const alertResult = await condenseForSpeech("All clear for now.", llmConfig, {
+        mode: "always",
+        style: "alert",
+      });
+      assert.equal(alertResult, "Build failed on auth tests.");
+      assert.equal(receivedBodies.length, 1);
+      assert.equal(receivedBodies[0]?.messages?.[0]?.content, DEFAULT_ALERT_PROMPT);
+
+      // style: "brief" uses DEFAULT_BRIEF_PROMPT and allows up to ~600 chars even with default 420 config.
+      const longBriefReply = `${"Brief status sentence about the deployment pipeline. ".repeat(10)}Done.`;
+      replyContent = longBriefReply;
+      const briefResult = await condenseForSpeech("Short note.", llmConfig, {
+        mode: "always",
+        style: "brief",
+      });
+      assert.equal(receivedBodies.length, 2);
+      assert.equal(receivedBodies[1]?.messages?.[0]?.content, DEFAULT_BRIEF_PROMPT);
+      assert.ok(briefResult.length > 420, "brief style should allow >420 chars");
+      assert.ok(briefResult.length <= 600, "brief style should cap at <=600 chars");
+
+      // style: "memo" uses DEFAULT_VOICE_MEMO_PROMPT.
+      replyContent = "Memo summary.";
+      const memoResult = await condenseForSpeech("Plain note.", llmConfig, {
+        mode: "always",
+        style: "memo",
+      });
+      assert.equal(memoResult, "Memo summary.");
+      assert.equal(receivedBodies[2]?.messages?.[0]?.content, DEFAULT_VOICE_MEMO_PROMPT);
+
+      // Explicit config.prompt overrides style default prompt.
+      replyContent = "Custom prompt output.";
+      const customResult = await condenseForSpeech(
+        "Plain note.",
+        { ...llmConfig, prompt: "Custom system prompt." },
+        { mode: "always", style: "alert" },
+      );
+      assert.equal(customResult, "Custom prompt output.");
+      assert.equal(receivedBodies[3]?.messages?.[0]?.content, "Custom system prompt.");
+
+      // Deterministic alert mode caps output at <= 180 chars when no LLM is configured.
+      const longProse =
+        "The continuous integration pipeline failed during integration tests. Three authentication suites timed out waiting for the local database container. You should check the docker daemon and rerun the test job.";
+      const detAlert = await condenseForSpeech(longProse, { maxSpokenChars: 420 }, { style: "alert" });
+      assert.ok(detAlert.length <= 180);
+      assert.ok(detAlert.startsWith("The continuous integration pipeline failed"));
+
+      // callSummarizerLlm can be invoked directly with custom systemPrompt and maxTokens.
+      replyContent = "Direct helper reply.";
+      const direct = await callSummarizerLlm(llmConfig, "Direct system prompt.", "User content", {
+        maxTokens: 120,
+      });
+      assert.equal(direct, "Direct helper reply.");
+      assert.equal(receivedBodies[4]?.messages?.[0]?.content, "Direct system prompt.");
+      assert.equal(receivedBodies[4]?.messages?.[1]?.content, "User content");
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

@@ -4,14 +4,28 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AudioDeviceInfo } from "../audio/player.js";
 import type {
+  AskRequest,
+  AskResponse,
+  BriefingRequest,
+  BriefingResponse,
+  ClipKind,
   ClipRecord,
   ClipStatus,
   ConfigUpdatePatch,
+  CueRequest,
+  CueResponse,
   DaemonHealth,
   DiscoveredModelInfo,
+  PresenceSnapshot,
+  PromptRecord,
+  PromptStatus,
+  ReadRequest,
+  ReadResponse,
   RexVoiceConfig,
   SpeakRequest,
   SpeakResponse,
+  TranscribeOptions,
+  TranscribeResult,
   VoiceMode,
 } from "../types.js";
 
@@ -82,6 +96,14 @@ export class VoiceDaemonClient {
     } catch {
       return null;
     }
+  }
+
+  async presence(timeoutMs = 2000): Promise<PresenceSnapshot & { ok: boolean }> {
+    return this.requestJson<PresenceSnapshot & { ok: boolean }>(
+      "/presence",
+      { method: "GET" },
+      timeoutMs,
+    );
   }
 
   async isRunning(): Promise<boolean> {
@@ -164,15 +186,130 @@ export class VoiceDaemonClient {
     );
   }
 
+  async playCue(req: CueRequest, timeoutMs = 5000): Promise<CueResponse> {
+    return this.requestJson<CueResponse>(
+      "/cue",
+      {
+        method: "POST",
+        body: JSON.stringify(req),
+      },
+      timeoutMs,
+    );
+  }
+
+  async briefing(req: BriefingRequest = {}, timeoutMs = 45_000): Promise<BriefingResponse> {
+    return this.requestJson<BriefingResponse>(
+      "/briefing",
+      {
+        method: "POST",
+        body: JSON.stringify(req),
+      },
+      timeoutMs,
+    );
+  }
+
+  async read(req: ReadRequest, timeoutMs = 60_000): Promise<ReadResponse> {
+    return this.requestJson<ReadResponse>(
+      "/read",
+      {
+        method: "POST",
+        body: JSON.stringify(req),
+      },
+      timeoutMs,
+    );
+  }
+
+  async ask(req: AskRequest, timeoutMs?: number): Promise<AskResponse> {
+    const effectiveTimeout =
+      timeoutMs ??
+      (req.wait ? Math.max(30_000, (req.timeoutMs ?? 120_000) + 10_000) : 30_000);
+    return this.requestJson<AskResponse>(
+      "/ask",
+      {
+        method: "POST",
+        body: JSON.stringify(req),
+      },
+      effectiveTimeout,
+    );
+  }
+
+  async listPrompts(filter: {
+    status?: PromptStatus;
+    limit?: number;
+  } = {}): Promise<PromptRecord[]> {
+    const params = new URLSearchParams();
+    if (filter.status) params.set("status", filter.status);
+    if (filter.limit !== undefined) params.set("limit", String(filter.limit));
+    const qs = params.toString();
+    const res = await this.requestJson<{ prompts: PromptRecord[] }>(
+      `/prompts${qs ? `?${qs}` : ""}`,
+      { method: "GET" },
+    );
+    return res.prompts ?? [];
+  }
+
+  async getPrompt(id: string): Promise<PromptRecord | null> {
+    try {
+      const res = await this.requestJson<{ prompt: PromptRecord }>(
+        `/prompts/${encodeURIComponent(id)}`,
+        { method: "GET" },
+      );
+      return res.prompt ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  async respondPrompt(
+    id: string,
+    answer: string,
+    answeredBy?: string,
+  ): Promise<{ ok: boolean; prompt: PromptRecord }> {
+    return this.requestJson<{ ok: boolean; prompt: PromptRecord }>(
+      `/prompts/${encodeURIComponent(id)}/respond`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          answer,
+          ...(answeredBy ? { answeredBy } : {}),
+        }),
+      },
+    );
+  }
+
+  async transcribe(
+    audioBase64: string,
+    opts: Omit<TranscribeOptions, "signal"> & {
+      replyToClipId?: string;
+      blockId?: string;
+      sessionId?: string;
+    } = {},
+    timeoutMs = 60_000,
+  ): Promise<TranscribeResult & { ok: boolean; repliedToBlockId?: string }> {
+    return this.requestJson<TranscribeResult & { ok: boolean; repliedToBlockId?: string }>(
+      "/transcribe",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          audioBase64,
+          ...opts,
+        }),
+      },
+      timeoutMs,
+    );
+  }
+
   async listClips(filter: {
     limit?: number;
     status?: ClipStatus;
+    kind?: ClipKind;
     agent?: string;
     sessionId?: string;
   } = {}): Promise<ClipRecord[]> {
     const params = new URLSearchParams();
     if (filter.limit !== undefined) params.set("limit", String(filter.limit));
     if (filter.status) params.set("status", filter.status);
+    if (filter.kind) params.set("kind", filter.kind);
     if (filter.agent) params.set("agent", filter.agent);
     if (filter.sessionId) params.set("sessionId", filter.sessionId);
     const qs = params.toString();

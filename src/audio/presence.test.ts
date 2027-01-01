@@ -11,7 +11,7 @@ import {
 describe("DesktopPresenceProbe", () => {
   it("parses unlocked active console session and HID idle time", () => {
     const consoleOut = `
-      "IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes,"kCGSessionLoginDoneKey"=Yes,"kCGSSessionUserNameKey"="enkelm"})
+      "IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes,"kCGSessionLoginDoneKey"=Yes,"kCGSSessionUserNameKey"="alice"})
     `;
     const parsed = parseConsoleUsersPresence(consoleOut);
     assert.deepEqual(parsed, { recognized: true, screenLocked: false, onConsole: true });
@@ -134,5 +134,103 @@ describe("DesktopPresenceProbe", () => {
     assert.equal(unsupported.available, false);
     assert.equal(unsupported.active, false);
     assert.equal(unsupported.reason, "unsupported");
+  });
+
+  it("suppresses presence when micInUse is true unless suppressDuringMicUse is false", async () => {
+    const baseSignals = {
+      screenLocked: false,
+      onConsole: true,
+      lidClosed: false,
+      onlineDisplays: 1,
+      externalDisplays: 0,
+      anyDisplayAwake: true,
+      idleSeconds: 5,
+      micInUse: true,
+    };
+
+    // Suppressed by default (both no-options and numeric idleThresholdSec overload)
+    const suppressedDefault = evaluateDesktopPresence(baseSignals);
+    assert.equal(suppressedDefault.active, false);
+    assert.equal(suppressedDefault.reason, "mic-in-use");
+    assert.equal(suppressedDefault.micInUse, true);
+
+    const suppressedNumeric = evaluateDesktopPresence(baseSignals, 300);
+    assert.equal(suppressedNumeric.active, false);
+    assert.equal(suppressedNumeric.reason, "mic-in-use");
+
+    // Allowed when suppressDuringMicUse is explicitly false
+    const allowed = evaluateDesktopPresence(baseSignals, {
+      idleThresholdSec: 300,
+      suppressDuringMicUse: false,
+    });
+    assert.equal(allowed.active, true);
+    assert.equal(allowed.reason, "active");
+    assert.equal(allowed.micInUse, true);
+
+    // Higher-priority away signals (screen-locked, lid-closed) still take precedence over mic-in-use
+    const lockedWithMic = evaluateDesktopPresence({ ...baseSignals, screenLocked: true });
+    assert.equal(lockedWithMic.reason, "screen-locked");
+
+    const lidClosedWithMic = evaluateDesktopPresence({ ...baseSignals, lidClosed: true });
+    assert.equal(lidClosedWithMic.reason, "lid-closed");
+
+    // mic-in-use takes precedence over idle
+    const idleWithMic = evaluateDesktopPresence({ ...baseSignals, idleSeconds: 600 }, 300);
+    assert.equal(idleWithMic.reason, "mic-in-use");
+
+    // parseNativePresenceJson parses micInUse boolean
+    const parsedNative = parseNativePresenceJson(
+      JSON.stringify({
+        screenLocked: false,
+        onConsole: true,
+        lidClosed: false,
+        onlineDisplays: 1,
+        externalDisplays: 0,
+        anyDisplayAwake: true,
+        idleSeconds: 4,
+        micInUse: true,
+      }),
+    );
+    assert.equal(parsedNative?.micInUse, true);
+
+    const parsedFalse = parseNativePresenceJson(
+      JSON.stringify({
+        screenLocked: false,
+        onConsole: true,
+        micInUse: false,
+      }),
+    );
+    assert.equal(parsedFalse?.micInUse, false);
+
+    // DesktopPresenceProbe respects suppressDuringMicUse via options, override, and setter
+    const probe = new DesktopPresenceProbe({
+      platform: "darwin",
+      nativePlayerBin: "/fake/rex-voice-play",
+      cacheTtlMs: 60_000,
+      runner: async () => ({
+        stdout: JSON.stringify(baseSignals),
+        stderr: "",
+      }),
+    });
+
+    const viaDefault = await probe.getStatus();
+    assert.equal(viaDefault.active, false);
+    assert.equal(viaDefault.reason, "mic-in-use");
+    assert.equal(viaDefault.micInUse, true);
+
+    const viaOverride = await probe.getStatus({ suppressDuringMicUse: false });
+    assert.equal(viaOverride.active, true);
+    assert.equal(viaOverride.reason, "active");
+
+    // Default cache should remain intact (not polluted by override)
+    const viaDefaultAgain = await probe.getStatus();
+    assert.equal(viaDefaultAgain.active, false);
+    assert.equal(viaDefaultAgain.reason, "mic-in-use");
+
+    // Setter clears cache and updates default behavior
+    probe.setSuppressDuringMicUse(false);
+    const afterSetter = await probe.getStatus();
+    assert.equal(afterSetter.active, true);
+    assert.equal(afterSetter.reason, "active");
   });
 });

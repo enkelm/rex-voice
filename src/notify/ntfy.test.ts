@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
-import type { ClipRecord, NtfyConfig } from "../types.js";
-import { formatNtfyTitle, NtfyNotifier } from "./ntfy.js";
+import type { ClipRecord, NtfyAction, NtfyConfig } from "../types.js";
+import { formatNtfyActionsHeader, formatNtfyTitle, NtfyNotifier } from "./ntfy.js";
 
 function sampleClip(overrides: Partial<ClipRecord> = {}): ClipRecord {
   return {
@@ -145,4 +145,102 @@ test("NtfyNotifier handles unconfigured state, HTTP errors, and network failures
   const resNet = await notifierNetErr.notify(sampleClip());
   assert.equal(resNet.sent, false);
   assert.ok(resNet.error && !resNet.error.includes("tk_secret_net"));
+});
+
+test("formatNtfyActionsHeader formats view/http actions with quoting, escaping, and CR/LF sanitization", () => {
+  assert.equal(formatNtfyActionsHeader([]), "");
+
+  const actions: NtfyAction[] = [
+    {
+      action: "http",
+      label: "Approve, deploy",
+      url: "https://mac.tailnet.ts.net/prompts/p1/respond",
+      method: "post",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Note": "yes; ok",
+      },
+      body: '{"answer":"Approve"}',
+      clear: true,
+    },
+    {
+      action: "view",
+      label: "Open\nRex",
+      url: "rex://session/123",
+    },
+  ];
+
+  const header = formatNtfyActionsHeader(actions);
+  assert.equal(
+    header,
+    `http, "Approve, deploy", https://mac.tailnet.ts.net/prompts/p1/respond, method=POST, headers.Content-Type=application/json, headers.X-Note="yes; ok", body='{"answer":"Approve"}', clear=true; view, Open Rex, rex://session/123`,
+  );
+  assert.equal(/[\r\n]/.test(header), false);
+});
+
+test("NtfyNotifier sends Actions header and optional title, tags, and priority overrides", async () => {
+  let reqHeaders: IncomingHttpHeaders = {};
+
+  const server = createServer((req, res) => {
+    reqHeaders = req.headers;
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ id: "ok" }));
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+
+  try {
+    const notifier = new NtfyNotifier({
+      enabled: true,
+      serverUrl: `http://127.0.0.1:${port}`,
+      topic: "rex-prompts",
+      priority: "default",
+    });
+
+    const actions: NtfyAction[] = [
+      {
+        action: "http",
+        label: "Approve",
+        url: "https://example.com/prompts/1/respond",
+        method: "POST",
+        body: '{"answer":"Approve"}',
+        clear: true,
+      },
+      {
+        action: "http",
+        label: "Reject",
+        url: "https://example.com/prompts/1/respond",
+        method: "POST",
+        body: '{"answer":"Reject"}',
+        clear: true,
+      },
+    ];
+
+    const res = await notifier.notify(sampleClip({ text: "Deploy to prod?" }), {
+      title: "Approval needed\nnow",
+      tags: "question,warning",
+      priority: "urgent",
+      actions,
+    });
+
+    assert.deepEqual(res, { sent: true, statusCode: 200 });
+    assert.equal(reqHeaders.title, "Approval needed now");
+    assert.equal(reqHeaders.tags, "question,warning");
+    assert.equal(reqHeaders.priority, "urgent");
+    assert.equal(reqHeaders.actions, formatNtfyActionsHeader(actions));
+
+    // Omitting optional overrides preserves defaults and omits Actions header.
+    const resDefault = await notifier.notify(sampleClip());
+    assert.equal(resDefault.sent, true);
+    assert.equal(reqHeaders.title, "claude - rex-voice");
+    assert.equal(reqHeaders.tags, "loud_sound");
+    assert.equal(reqHeaders.priority, "default");
+    assert.equal(reqHeaders.actions, undefined);
+  } finally {
+    server.close();
+  }
 });

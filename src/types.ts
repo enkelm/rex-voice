@@ -8,6 +8,23 @@ export type AudioSink = "rex-speaker" | "local" | "unheard" | "none";
 
 export type SpeakSource = "mcp" | "hook" | "cli" | "http";
 
+export type SpeakPriority = "ambient" | "normal" | "high" | "urgent";
+
+export type CondenseMode = "auto" | "always" | "never";
+
+export type SpeakStyle = "memo" | "alert" | "brief" | "verbatim";
+
+export type CueName = "info" | "success" | "warn" | "error" | "prompt" | "done";
+
+export type ClipKind = "speech" | "briefing" | "read" | "prompt";
+
+export interface SpeechSegment {
+  text: string;
+  voice?: string;
+  pauseMs?: number;
+  cue?: CueName;
+}
+
 export interface ClipRecord {
   id: string;
   createdAt: string;
@@ -27,6 +44,10 @@ export interface ClipRecord {
   sink?: AudioSink;
   turnKey?: string;
   source?: SpeakSource;
+  kind?: ClipKind;
+  title?: string;
+  replaceKey?: string;
+  priority?: SpeakPriority;
   notifiedAt?: string;
   error?: string;
 }
@@ -40,10 +61,18 @@ export interface SpeakRequest {
   blockId?: string;
   cwd?: string;
   turnKey?: string;
-  priority?: "normal" | "high";
+  priority?: SpeakPriority;
   autoplay?: boolean;
   source?: SpeakSource;
   forceSpeak?: boolean;
+  condense?: CondenseMode;
+  style?: SpeakStyle;
+  replaceKey?: string;
+  ttlMs?: number;
+  cue?: CueName;
+  segments?: SpeechSegment[];
+  kind?: ClipKind;
+  title?: string;
 }
 
 export interface SpeakResponse {
@@ -73,6 +102,7 @@ export interface DesktopPresenceStatus {
   externalDisplays?: number;
   anyDisplayAwake?: boolean;
   idleSeconds?: number;
+  micInUse?: boolean;
   reason:
     | "active"
     | "screen-locked"
@@ -80,6 +110,7 @@ export interface DesktopPresenceStatus {
     | "display-asleep"
     | "lid-closed"
     | "idle"
+    | "mic-in-use"
     | "unsupported";
 }
 
@@ -103,8 +134,10 @@ export interface DaemonHealth {
   paneModes: Record<string, VoiceMode>;
   queueLength: number;
   unheardCount: number;
+  pendingPrompts?: number;
   playingClipId?: string;
   tts: TtsWorkerStatus;
+  stt?: SttWorkerStatus;
   rexSpeaker: RexSpeakerStatus;
   desktopPresence?: DesktopPresenceStatus;
   activeRoute?: ActiveRouteTarget;
@@ -146,6 +179,53 @@ export interface AudioConfig {
   preferDevice?: string;
   desktopPresenceInAuto?: boolean;
   desktopIdleThresholdSec?: number;
+  suppressDuringMicUse?: boolean;
+}
+
+export type SttBackendName = "local-whisper" | "http";
+
+export interface SttConfig {
+  backend: SttBackendName | "auto";
+  idleTimeoutMs: number;
+  httpUrl?: string;
+  httpApiKey?: string;
+  httpModel?: string;
+  localBin?: string;
+  localModel?: string;
+  localPort?: number;
+  language?: string;
+}
+
+export interface SttWorkerStatus {
+  backend: SttBackendName;
+  warm: boolean;
+  pid?: number;
+  rssBytes?: number;
+  lastUsedAt?: string;
+  idleTimeoutMs: number;
+}
+
+export interface TranscribeOptions {
+  mimeType?: string;
+  filename?: string;
+  language?: string;
+  prompt?: string;
+  signal?: AbortSignal;
+}
+
+export interface TranscribeResult {
+  text: string;
+  language?: string;
+  durationMs?: number;
+  backend: SttBackendName;
+}
+
+export interface SttAdapter {
+  readonly name: SttBackendName;
+  isAvailable(): Promise<boolean>;
+  transcribe(audio: Buffer, opts?: TranscribeOptions): Promise<TranscribeResult>;
+  status(): SttWorkerStatus;
+  unload(): Promise<void>;
 }
 
 export interface SummarizeConfig {
@@ -166,6 +246,7 @@ export interface RexVoiceConfig {
   dataDir: string;
   mode: VoiceMode;
   tts: TtsConfig;
+  stt: SttConfig;
   ntfy: NtfyConfig;
   audio: AudioConfig;
   summarize: SummarizeConfig;
@@ -209,8 +290,13 @@ export interface RexProbeAdapter {
   buildSessionDeepLink(sessionId?: string, blockId?: string): string | undefined;
 }
 
+export interface DesktopPresenceOptions {
+  idleThresholdSec?: number;
+  suppressDuringMicUse?: boolean;
+}
+
 export interface DesktopPresenceAdapter {
-  getStatus(overrideIdleThresholdSec?: number): Promise<DesktopPresenceStatus>;
+  getStatus(overrideIdleThresholdSec?: number | DesktopPresenceOptions): Promise<DesktopPresenceStatus>;
 }
 
 export interface DiscoveredModelInfo {
@@ -228,12 +314,27 @@ export interface ConfigUpdatePatch {
   tts?: Partial<Omit<TtsConfig, "agentVoices">> & {
     agentVoices?: Record<string, string>;
   };
+  stt?: Partial<SttConfig>;
   summarize?: Partial<SummarizeConfig>;
   ntfy?: Partial<NtfyConfig>;
 }
 
+export interface NtfyAction {
+  action: "http" | "view";
+  label: string;
+  url: string;
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  clear?: boolean;
+}
+
 export interface NotifyOptions {
   clickUrl?: string;
+  actions?: NtfyAction[];
+  title?: string;
+  tags?: string;
+  priority?: NtfyConfig["priority"];
 }
 
 export interface NotifyResult {
@@ -246,4 +347,128 @@ export interface NotifierAdapter {
   readonly name: string;
   isConfigured(): boolean;
   notify(clip: ClipRecord, opts?: NotifyOptions): Promise<NotifyResult>;
+}
+
+export interface CueRequest {
+  cue: CueName;
+  blockId?: string;
+  forcePlay?: boolean;
+}
+
+export interface CueResponse {
+  ok: boolean;
+  cue: CueName;
+  played: boolean;
+  sink: AudioSink;
+  reason?: string;
+}
+
+export interface BriefingRequest {
+  status?: ClipStatus;
+  agent?: string;
+  project?: string;
+  sinceIso?: string;
+  limit?: number;
+  markHeard?: boolean;
+  voice?: string;
+  autoplay?: boolean;
+  forceSpeak?: boolean;
+}
+
+export interface BriefingResponse {
+  ok: boolean;
+  clip?: ClipRecord;
+  audioUrl?: string;
+  includedClipIds: string[];
+  markedHeard: number;
+  reason?: string;
+}
+
+export interface ReadRequest {
+  text?: string;
+  filePath?: string;
+  title?: string;
+  mode?: "full" | "summary";
+  voice?: string;
+  agent?: string;
+  segments?: SpeechSegment[];
+  autoplay?: boolean;
+  forceSpeak?: boolean;
+  priority?: SpeakPriority;
+  sessionId?: string;
+  blockId?: string;
+  cwd?: string;
+}
+
+export interface ReadResponse {
+  ok: boolean;
+  clip: ClipRecord;
+  audioUrl: string;
+  chunkCount: number;
+}
+
+export type PromptStatus = "pending" | "answered" | "timed_out" | "cancelled";
+
+export interface PromptRecord {
+  id: string;
+  createdAt: string;
+  expiresAt: string;
+  question: string;
+  choices?: string[];
+  agent: string;
+  sessionId?: string;
+  blockId?: string;
+  cwd?: string;
+  clipId?: string;
+  status: PromptStatus;
+  answer?: string;
+  answeredBy?: string;
+  answeredAt?: string;
+}
+
+export interface AskRequest {
+  question: string;
+  choices?: string[];
+  timeoutMs?: number;
+  wait?: boolean;
+  agent?: string;
+  voice?: string;
+  sessionId?: string;
+  blockId?: string;
+  cwd?: string;
+  forceSpeak?: boolean;
+}
+
+export interface AskResponse {
+  ok: boolean;
+  prompt: PromptRecord;
+  clip?: ClipRecord;
+  audioUrl?: string;
+}
+
+export interface PresenceSnapshot {
+  rexSpeaker: RexSpeakerStatus;
+  desktopPresence: DesktopPresenceStatus;
+  activeRoute: ActiveRouteTarget;
+  mode: VoiceMode;
+  muted: boolean;
+}
+
+export type VoiceEventType =
+  | "snapshot"
+  | "clip.created"
+  | "clip.playing"
+  | "clip.finished"
+  | "clip.updated"
+  | "queue.changed"
+  | "route.changed"
+  | "presence.changed"
+  | "prompt.created"
+  | "prompt.resolved"
+  | "cue.played";
+
+export interface VoiceEvent {
+  type: VoiceEventType;
+  timestamp: string;
+  data: Record<string, unknown>;
 }

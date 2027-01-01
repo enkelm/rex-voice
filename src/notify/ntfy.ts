@@ -4,6 +4,7 @@ import type {
   NotifierAdapter,
   NotifyOptions,
   NotifyResult,
+  NtfyAction,
   NtfyConfig,
 } from "../types.js";
 
@@ -13,6 +14,60 @@ export interface NtfyNotifierOptions {
 
 function sanitizeHeaderValue(value: string): string {
   return value.replace(/[\r\n]+/g, " ").trim();
+}
+
+function formatNtfyActionValue(raw: string, trim = false): string {
+  const sanitized = trim
+    ? raw.replace(/[\r\n]+/g, " ").trim()
+    : raw.replace(/[\r\n]+/g, " ");
+  const needsQuotes =
+    sanitized.length === 0 ||
+    /[,;"']/.test(sanitized) ||
+    sanitized !== sanitized.trim();
+  if (!needsQuotes) {
+    return sanitized;
+  }
+  // Prefer single quotes when the value contains double quotes (e.g., JSON bodies) and no single quotes.
+  if (sanitized.includes('"') && !sanitized.includes("'")) {
+    return `'${sanitized}'`;
+  }
+  const escaped = sanitized.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return `"${escaped}"`;
+}
+
+export function formatNtfyActionsHeader(actions: readonly NtfyAction[]): string {
+  const parts: string[] = [];
+
+  for (const action of actions) {
+    const type = sanitizeHeaderValue(action.action);
+    const label = formatNtfyActionValue(action.label, true);
+    const url = formatNtfyActionValue(action.url, true);
+    const tokens = [type, label, url];
+
+    if (action.method?.trim()) {
+      tokens.push(`method=${sanitizeHeaderValue(action.method).toUpperCase()}`);
+    }
+
+    if (action.headers) {
+      for (const [rawKey, rawVal] of Object.entries(action.headers)) {
+        const key = sanitizeHeaderValue(rawKey).replace(/[,;=\s]+/g, "");
+        if (!key) continue;
+        tokens.push(`headers.${key}=${formatNtfyActionValue(rawVal)}`);
+      }
+    }
+
+    if (action.body !== undefined) {
+      tokens.push(`body=${formatNtfyActionValue(action.body)}`);
+    }
+
+    if (action.clear !== undefined) {
+      tokens.push(`clear=${action.clear ? "true" : "false"}`);
+    }
+
+    parts.push(tokens.join(", "));
+  }
+
+  return parts.join("; ");
 }
 
 export function formatNtfyTitle(clip: ClipRecord): string {
@@ -52,16 +107,31 @@ export class NtfyNotifier implements NotifierAdapter {
     const topic = this.config.topic!.trim().replace(/^\/+/, "");
     const endpoint = `${serverUrl}/${topic.split("/").map(encodeURIComponent).join("/")}`;
 
+    const title = opts?.title?.trim()
+      ? sanitizeHeaderValue(opts.title)
+      : formatNtfyTitle(clip);
+    const priority = opts?.priority || this.config.priority || "high";
+    const tags = opts?.tags?.trim()
+      ? sanitizeHeaderValue(opts.tags)
+      : "loud_sound";
+
     const headers: Record<string, string> = {
       "Content-Type": "text/plain; charset=utf-8",
-      Title: formatNtfyTitle(clip),
-      Priority: this.config.priority || "high",
-      Tags: "loud_sound",
+      Title: title,
+      Priority: priority,
+      Tags: tags,
     };
 
     const clickUrl = this.resolveClickUrl(clip, opts);
     if (clickUrl) {
       headers.Click = sanitizeHeaderValue(clickUrl);
+    }
+
+    if (opts?.actions && opts.actions.length > 0) {
+      const formattedActions = formatNtfyActionsHeader(opts.actions);
+      if (formattedActions) {
+        headers.Actions = formattedActions;
+      }
     }
 
     const token = this.config.token?.trim();
