@@ -14,6 +14,23 @@ func IsValidMode(v string) bool {
 	return v == string(ModeOff) || v == string(ModeOn) || v == string(ModeAuto)
 }
 
+type SubagentMode string
+
+const (
+	SubagentModeSuppress SubagentMode = "suppress"
+	SubagentModeCue      SubagentMode = "cue"
+	SubagentModeSpeak    SubagentMode = "speak"
+)
+
+func IsValidSubagentMode(v string) bool {
+	switch SubagentMode(v) {
+	case SubagentModeSuppress, SubagentModeCue, SubagentModeSpeak:
+		return true
+	default:
+		return false
+	}
+}
+
 type ClipStatus string
 
 const (
@@ -341,16 +358,18 @@ type NtfyConfig struct {
 }
 
 type AudioConfig struct {
-	CatchupOnRexReconnect   bool     `json:"catchupOnRexReconnect"`
-	AnnounceSource          string   `json:"announceSource"`
-	MaxClips                int      `json:"maxClips"`
-	NativePlayerBin         string   `json:"nativePlayerBin,omitempty"`
-	PreferDevice            string   `json:"preferDevice,omitempty"`
-	DesktopPresenceInAuto   *bool    `json:"desktopPresenceInAuto,omitempty"`
-	DesktopIdleThresholdSec int      `json:"desktopIdleThresholdSec,omitempty"`
-	SuppressDuringMicUse    *bool    `json:"suppressDuringMicUse,omitempty"`
-	DuckOtherAudio          *bool    `json:"duckOtherAudio,omitempty"`
-	DuckLevel               *float64 `json:"duckLevel,omitempty"`
+	CatchupOnRexReconnect   bool         `json:"catchupOnRexReconnect"`
+	AnnounceSource          string       `json:"announceSource"`
+	SubagentMode            SubagentMode `json:"subagentMode,omitempty"`
+	SubagentCue             CueName      `json:"subagentCue,omitempty"`
+	MaxClips                int          `json:"maxClips"`
+	NativePlayerBin         string       `json:"nativePlayerBin,omitempty"`
+	PreferDevice            string       `json:"preferDevice,omitempty"`
+	DesktopPresenceInAuto   *bool        `json:"desktopPresenceInAuto,omitempty"`
+	DesktopIdleThresholdSec int          `json:"desktopIdleThresholdSec,omitempty"`
+	SuppressDuringMicUse    *bool        `json:"suppressDuringMicUse,omitempty"`
+	DuckOtherAudio          *bool        `json:"duckOtherAudio,omitempty"`
+	DuckLevel               *float64     `json:"duckLevel,omitempty"`
 }
 
 type SummarizeConfig struct {
@@ -378,15 +397,17 @@ type RexVoiceConfig struct {
 }
 
 type AudioConfigPatch struct {
-	CatchupOnRexReconnect   *bool    `json:"catchupOnRexReconnect,omitempty"`
-	AnnounceSource          *string  `json:"announceSource,omitempty"`
-	MaxClips                *int     `json:"maxClips,omitempty"`
-	PreferDevice            *string  `json:"preferDevice,omitempty"`
-	DesktopPresenceInAuto   *bool    `json:"desktopPresenceInAuto,omitempty"`
-	DesktopIdleThresholdSec *int     `json:"desktopIdleThresholdSec,omitempty"`
-	SuppressDuringMicUse    *bool    `json:"suppressDuringMicUse,omitempty"`
-	DuckOtherAudio          *bool    `json:"duckOtherAudio,omitempty"`
-	DuckLevel               *float64 `json:"duckLevel,omitempty"`
+	CatchupOnRexReconnect   *bool         `json:"catchupOnRexReconnect,omitempty"`
+	AnnounceSource          *string       `json:"announceSource,omitempty"`
+	SubagentMode            *SubagentMode `json:"subagentMode,omitempty"`
+	SubagentCue             *CueName      `json:"subagentCue,omitempty"`
+	MaxClips                *int          `json:"maxClips,omitempty"`
+	PreferDevice            *string       `json:"preferDevice,omitempty"`
+	DesktopPresenceInAuto   *bool         `json:"desktopPresenceInAuto,omitempty"`
+	DesktopIdleThresholdSec *int          `json:"desktopIdleThresholdSec,omitempty"`
+	SuppressDuringMicUse    *bool         `json:"suppressDuringMicUse,omitempty"`
+	DuckOtherAudio          *bool         `json:"duckOtherAudio,omitempty"`
+	DuckLevel               *float64      `json:"duckLevel,omitempty"`
 }
 
 type TtsConfigPatch struct {

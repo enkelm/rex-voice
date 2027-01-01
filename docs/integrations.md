@@ -28,7 +28,14 @@ Register `rex-voice mcp` in your agent's MCP configuration:
 
 ## Stop hooks
 
-`rex-voice hook <agent>-stop` reads the hook JSON payload on stdin, resolves the project workspace from the payload's `cwd` (or `workspacePaths`) instead of the hook process's working directory, ignores ephemeral `rex-agents` background worker panes and subagent turns by default while allowing persistent (`REX_AGENT_LIFECYCLE=persistent`) and taken-over `rex-agents` sessions to speak (set `REX_VOICE_ALLOW_SUBAGENT=1` or `REX_VOICE_ALLOW_WORKER=1` to override), extracts `<spoken>...</spoken>` blocks when present, condenses markdown and code fences into short spoken prose, and forwards the result to the daemon. It always exits `0` so it never blocks an agent turn.
+`rex-voice hook <agent>-stop` reads the hook JSON payload on stdin through a per-harness adapter (`agy`, `claude`, `codex`, `pi`), resolves the workspace from the payload's `cwd` (or `workspacePaths`, falling back to transcript metadata), condenses `<spoken>` blocks or prose into speech, and forwards the result to the daemon. It always exits `0` so it never blocks an agent turn.
+
+### Subagent and worker handling
+
+Delegated subagents and ephemeral `rex-agents` worker panes share one ingestion policy across every harness:
+
+- **Detection per harness.** Antigravity checks `SYSTEM_MESSAGE` `[Message] sender=...` transcripts (and extracts current-turn `send_message` reports when present), Claude Code checks `SubagentStop` / `agent_id` payloads and `isSidechain: true` transcripts, Codex checks `session_meta.payload.source.subagent` rollouts, and Pi checks explicit subagent payload/header flags while allowing interactive `/fork` sessions. Persistent (`REX_AGENT_LIFECYCLE=persistent`) and taken-over `rex-agents` sessions speak normally.
+- **Policy via config or env.** Defaults to `suppress`. Configure `audio.subagentMode` and `audio.subagentCue` in `~/.config/rex-voice/config.json` (via `rex-voice config set-subagent <suppress|cue|speak> [--cue <name>]`, `rex-voice ui`, or the Web UI), override per repository in `.rex-voice.json` (`subagentMode`, `subagentCue`), or override per shell with `REX_VOICE_SUBAGENT_MODE=suppress|cue|speak` and `REX_VOICE_SUBAGENT_CUE=<name>`. `cue` plays the configured earcon (default `done`) when a subagent or worker finishes; `speak` speaks the turn (preferring Antigravity's `send_message` report over a short final stub). Legacy `REX_VOICE_ALLOW_SUBAGENT=1` and `REX_VOICE_ALLOW_WORKER=1` map to `speak`.
 
 ### Antigravity
 

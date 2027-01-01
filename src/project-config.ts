@@ -6,6 +6,7 @@ import type {
   CondenseMode,
   CueName,
   SpeakStyle,
+  SubagentMode,
   SummarizeConfig,
   TtsConfig,
   VoiceMode,
@@ -26,6 +27,8 @@ export interface ProjectConfig {
   condense?: CondenseMode;
   style?: SpeakStyle;
   cue?: CueName;
+  subagentMode?: SubagentMode;
+  subagentCue?: CueName;
   summarize?: ProjectSummarizeConfig;
   pronunciations?: Record<string, string>;
   persistRawText?: boolean;
@@ -44,6 +47,7 @@ interface CachedProjectEntry {
 }
 
 const VALID_MODES = new Set<VoiceMode>(["off", "on", "auto"]);
+const VALID_SUBAGENT_MODES = new Set<SubagentMode>(["suppress", "cue", "speak"]);
 const VALID_CONDENSE = new Set<CondenseMode>(["auto", "always", "never"]);
 const VALID_STYLES = new Set<SpeakStyle>(["memo", "alert", "brief", "verbatim"]);
 
@@ -67,6 +71,8 @@ function cloneProjectConfig(cfg: ProjectConfig): ProjectConfig {
     ...(cfg.condense !== undefined ? { condense: cfg.condense } : {}),
     ...(cfg.style !== undefined ? { style: cfg.style } : {}),
     ...(cfg.cue !== undefined ? { cue: cfg.cue } : {}),
+    ...(cfg.subagentMode !== undefined ? { subagentMode: cfg.subagentMode } : {}),
+    ...(cfg.subagentCue !== undefined ? { subagentCue: cfg.subagentCue } : {}),
     ...(cfg.summarize !== undefined ? { summarize: { ...cfg.summarize } } : {}),
     ...(cfg.pronunciations !== undefined ? { pronunciations: { ...cfg.pronunciations } } : {}),
     ...(cfg.persistRawText !== undefined ? { persistRawText: cfg.persistRawText } : {}),
@@ -177,6 +183,20 @@ export function parseProjectConfig(raw: string): ProjectConfig {
     const cue = parsed.cue.trim();
     if (isValidCueName(cue)) {
       cfg.cue = cue;
+    }
+  }
+
+  if (typeof parsed.subagentMode === "string") {
+    const subagentMode = parsed.subagentMode.trim().toLowerCase() as SubagentMode;
+    if (VALID_SUBAGENT_MODES.has(subagentMode)) {
+      cfg.subagentMode = subagentMode;
+    }
+  }
+
+  if (typeof parsed.subagentCue === "string") {
+    const subagentCue = parsed.subagentCue.trim().toLowerCase();
+    if (isValidCueName(subagentCue)) {
+      cfg.subagentCue = subagentCue;
     }
   }
 

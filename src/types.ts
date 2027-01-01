@@ -1,4 +1,5 @@
 export type VoiceMode = "off" | "on" | "auto";
+export type SubagentMode = "suppress" | "cue" | "speak";
 
 export type ClipStatus = "queued" | "playing" | "played" | "unheard" | "failed";
 
@@ -174,6 +175,8 @@ export interface NtfyConfig {
 export interface AudioConfig {
   catchupOnRexReconnect: boolean;
   announceSource: "on-change" | "always" | "never";
+  subagentMode?: SubagentMode;
+  subagentCue?: CueName;
   maxClips: number;
   nativePlayerBin?: string;
   preferDevice?: string;

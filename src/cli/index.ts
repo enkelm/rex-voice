@@ -19,8 +19,9 @@ import type {
 import { createRuntimeAdapters } from "./runtime-adapters.js";
 import { runVoiceTui } from "./tui.js";
 
-const VERSION = "0.1.3";
+const VERSION = "0.2.0";
 const VALID_MODES = new Set<VoiceMode>(["off", "on", "auto"]);
+const VALID_SUBAGENT_MODES = new Set(["suppress", "cue", "speak"]);
 const VALID_CONDENSE = new Set<CondenseMode>(["auto", "always", "never"]);
 const VALID_STYLES = new Set<SpeakStyle>(["memo", "alert", "brief", "verbatim"]);
 const VALID_HOOK_KINDS = new Set<StopHookKind>([
@@ -50,7 +51,7 @@ Usage:
   rex-voice mcp
   rex-voice hook <agy-stop|claude-stop|codex-stop|pi-stop>
   rex-voice daemon <run|start|stop|restart|status>
-  rex-voice config [show|path|init|set-ntfy <topic> [--server <url>] [--token <tok>]|set-mode <off|on|auto>|set-summarizer <url> --model <model> [--api-key <key>] [--timeout <ms>]|clear-summarizer|set-stt <url> [--model <model>] [--api-key <key>] [--language <code>]|clear-stt]
+  rex-voice config [show|path|init|set-ntfy <topic> [--server <url>] [--token <tok>]|set-mode <off|on|auto>|set-subagent <suppress|cue|speak> [--cue <name>]|set-summarizer <url> --model <model> [--api-key <key>] [--timeout <ms>]|clear-summarizer|set-stt <url> [--model <model>] [--api-key <key>] [--language <code>]|clear-stt]
   rex-voice setup
 `);
 }
@@ -785,6 +786,30 @@ async function main(argv: string[]): Promise<void> {
         cfg.mode = modeArg;
         saveConfig(cfg, path);
         console.log(`Saved default mode "${modeArg}" in ${path}`);
+        return;
+      }
+      if (sub === "set-subagent") {
+        const modeArg = rest[1]?.trim().toLowerCase();
+        if (!modeArg || !VALID_SUBAGENT_MODES.has(modeArg)) {
+          console.error("Usage: rex-voice config set-subagent <suppress|cue|speak> [--cue <name>]");
+          process.exitCode = 1;
+          return;
+        }
+        const cueArg = getFlagValue(rest, "--cue")?.trim().toLowerCase();
+        if (cueArg !== undefined && !isValidCueName(cueArg)) {
+          console.error(`Invalid cue "${cueArg}". Expected one of: ${CUE_NAMES.join(", ")}`);
+          process.exitCode = 1;
+          return;
+        }
+        const cfg = loadConfig(path);
+        cfg.audio.subagentMode = modeArg as "suppress" | "cue" | "speak";
+        if (cueArg && isValidCueName(cueArg)) {
+          cfg.audio.subagentCue = cueArg;
+        }
+        saveConfig(cfg, path);
+        console.log(
+          `Saved subagent mode "${cfg.audio.subagentMode}" (cue "${cfg.audio.subagentCue ?? "done"}") in ${path}`,
+        );
         return;
       }
       if (sub === "set-summarizer") {

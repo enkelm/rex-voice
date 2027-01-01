@@ -150,6 +150,8 @@ describe("project-config", () => {
           condense: "always",
           style: "alert",
           cue: "done",
+          subagentMode: "cue",
+          subagentCue: "info",
           persistRawText: false,
           pronunciations: { k8s: "Kubernetes", badNum: 42 },
           summarize: {
@@ -180,6 +182,8 @@ describe("project-config", () => {
         condense: "always",
         style: "alert",
         cue: "done",
+        subagentMode: "cue",
+        subagentCue: "info",
         persistRawText: false,
         pronunciations: { k8s: "Kubernetes" },
         summarize: {
@@ -218,6 +222,8 @@ describe("project-config", () => {
           condense: "maybe",
           style: "poem",
           cue: "bang",
+          subagentMode: "shout",
+          subagentCue: "beep",
           summarize: { maxDirectChars: -5, maxSpokenChars: 0 },
         }),
       );

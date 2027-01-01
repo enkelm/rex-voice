@@ -6,11 +6,13 @@ import { POCKET_TTS_VOICES } from "../daemon/web-ui.js";
 import type {
   ClipRecord,
   ConfigUpdatePatch,
+  CueName,
   DaemonHealth,
   DiscoveredModelInfo,
   PromptRecord,
   RexVoiceConfig,
   SttBackendName,
+  SubagentMode,
   TtsBackendName,
   VoiceMode,
 } from "../types.js";
@@ -42,6 +44,8 @@ const ANNOUNCE_MODES: readonly ("on-change" | "always" | "never")[] = [
   "always",
   "never",
 ];
+const SUBAGENT_MODES: readonly SubagentMode[] = ["suppress", "cue", "speak"];
+const SUBAGENT_CUES: readonly CueName[] = ["done", "info", "success", "warn", "error", "prompt"];
 const IDLE_THRESHOLDS_SEC = [120, 300, 600, 900, 1800] as const;
 const DUCK_LEVEL_OPTIONS = [0, 0.1, 0.15, 0.25, 0.35, 0.5] as const;
 const TTS_IDLE_OPTIONS_MS = [60_000, 180_000, 300_000, 600_000, 0] as const;
@@ -461,6 +465,28 @@ export async function runVoiceTui(
         const cur = cfg?.audio.announceSource ?? "on-change";
         const next = cycleList(ANNOUNCE_MODES, cur, dir);
         await applyConfigPatch({ audio: { announceSource: next } }, `Announce → ${next}`);
+      },
+    });
+    rows.push({
+      kind: "item",
+      id: "subagentMode",
+      label: "Subagent Replies",
+      value: () => cfg?.audio.subagentMode ?? "suppress",
+      step: async (dir) => {
+        const cur = cfg?.audio.subagentMode ?? "suppress";
+        const next = cycleList(SUBAGENT_MODES, cur, dir);
+        await applyConfigPatch({ audio: { subagentMode: next } }, `Subagent mode → ${next}`);
+      },
+    });
+    rows.push({
+      kind: "item",
+      id: "subagentCue",
+      label: "Subagent Cue Earcon",
+      value: () => cfg?.audio.subagentCue ?? "done",
+      step: async (dir) => {
+        const cur = cfg?.audio.subagentCue ?? "done";
+        const next = cycleList(SUBAGENT_CUES, cur, dir);
+        await applyConfigPatch({ audio: { subagentCue: next } }, `Subagent cue → ${next}`);
       },
     });
 

@@ -98,6 +98,7 @@ export default function rexVoicePiExtension(pi: ExtensionAPI) {
 			{
 				...(sessionId ? { session_id: sessionId } : {}),
 				...(transcriptPath ? { transcript_path: transcriptPath } : {}),
+				...(ctx.cwd ? { cwd: ctx.cwd } : {}),
 				last_assistant_message: text,
 			},
 			ctx.cwd,

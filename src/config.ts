@@ -1,7 +1,15 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type { RexVoiceConfig, SttBackendName, TtsBackendName, VoiceMode } from "./types.js";
+import { isValidCueName } from "./audio/cues.js";
+import type {
+  CueName,
+  RexVoiceConfig,
+  SttBackendName,
+  SubagentMode,
+  TtsBackendName,
+  VoiceMode,
+} from "./types.js";
 
 export function defaultDataDir(): string {
   const override = process.env.REX_VOICE_DATA_DIR?.trim();
@@ -66,6 +74,8 @@ export function defaultConfig(dataDir = defaultDataDir()): RexVoiceConfig {
     audio: {
       catchupOnRexReconnect: false,
       announceSource: "on-change",
+      subagentMode: parseSubagentMode(process.env.REX_VOICE_SUBAGENT_MODE) ?? "suppress",
+      subagentCue: parseSubagentCue(process.env.REX_VOICE_SUBAGENT_CUE) ?? "done",
       maxClips: 500,
       desktopPresenceInAuto: process.env.REX_VOICE_DESKTOP_PRESENCE !== "0",
       desktopIdleThresholdSec: Number(process.env.REX_VOICE_DESKTOP_IDLE_SEC || 300),
@@ -90,6 +100,22 @@ export function defaultConfig(dataDir = defaultDataDir()): RexVoiceConfig {
 
 function parseMode(value?: string): VoiceMode | undefined {
   if (value === "off" || value === "on" || value === "auto") return value;
+  return undefined;
+}
+
+function parseSubagentMode(value?: string): SubagentMode | undefined {
+  const normalized = value?.trim().toLowerCase();
+  if (normalized === "suppress" || normalized === "cue" || normalized === "speak") {
+    return normalized;
+  }
+  return undefined;
+}
+
+function parseSubagentCue(value?: string): CueName | undefined {
+  const normalized = value?.trim().toLowerCase();
+  if (normalized && isValidCueName(normalized)) {
+    return normalized;
+  }
   return undefined;
 }
 
@@ -130,6 +156,14 @@ export function loadConfig(configPath = defaultConfigPath()): RexVoiceConfig {
       audio: {
         ...base.audio,
         ...(raw.audio ?? {}),
+        subagentMode:
+          parseSubagentMode(process.env.REX_VOICE_SUBAGENT_MODE) ??
+          parseSubagentMode(raw.audio?.subagentMode) ??
+          base.audio.subagentMode,
+        subagentCue:
+          parseSubagentCue(process.env.REX_VOICE_SUBAGENT_CUE) ??
+          parseSubagentCue(raw.audio?.subagentCue) ??
+          base.audio.subagentCue,
       },
       summarize: {
         ...base.summarize,

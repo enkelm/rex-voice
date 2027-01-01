@@ -1646,6 +1646,16 @@ func (e *Engine) UpdateConfig(patch types.ConfigUpdatePatch) types.RexVoiceConfi
 		if a.AnnounceSource != nil && (*a.AnnounceSource == "on-change" || *a.AnnounceSource == "always" || *a.AnnounceSource == "never") {
 			e.cfg.Audio.AnnounceSource = *a.AnnounceSource
 		}
+		if a.SubagentMode != nil {
+			if m := strings.ToLower(strings.TrimSpace(string(*a.SubagentMode))); types.IsValidSubagentMode(m) {
+				e.cfg.Audio.SubagentMode = types.SubagentMode(m)
+			}
+		}
+		if a.SubagentCue != nil {
+			if c := strings.ToLower(strings.TrimSpace(string(*a.SubagentCue))); types.IsValidCueName(c) {
+				e.cfg.Audio.SubagentCue = types.CueName(c)
+			}
+		}
 		if a.MaxClips != nil && *a.MaxClips >= 10 {
 			e.cfg.Audio.MaxClips = *a.MaxClips
 		}

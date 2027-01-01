@@ -90,6 +90,15 @@ func Default(dataDir string) types.RexVoiceConfig {
 	duckOtherAudio := os.Getenv("REX_VOICE_DUCK_OTHER_AUDIO") != "0"
 	duckLevel := envDuckLevel("REX_VOICE_DUCK_LEVEL", 0.25)
 
+	subagentMode := types.SubagentModeSuppress
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("REX_VOICE_SUBAGENT_MODE"))); types.IsValidSubagentMode(v) {
+		subagentMode = types.SubagentMode(v)
+	}
+	subagentCue := types.CueDone
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("REX_VOICE_SUBAGENT_CUE"))); types.IsValidCueName(v) {
+		subagentCue = types.CueName(v)
+	}
+
 	return types.RexVoiceConfig{
 		Host:       envString("REX_VOICE_HOST", "127.0.0.1"),
 		Port:       envInt("REX_VOICE_PORT", 47821),
@@ -138,6 +147,8 @@ func Default(dataDir string) types.RexVoiceConfig {
 		Audio: types.AudioConfig{
 			CatchupOnRexReconnect:   false,
 			AnnounceSource:          "on-change",
+			SubagentMode:            subagentMode,
+			SubagentCue:             subagentCue,
 			MaxClips:                500,
 			DesktopPresenceInAuto:   &desktopPresence,
 			DesktopIdleThresholdSec: envInt("REX_VOICE_DESKTOP_IDLE_SEC", 300),
@@ -207,6 +218,16 @@ func Load(configPath string) types.RexVoiceConfig {
 	if cfg.Audio.AnnounceSource == "" {
 		cfg.Audio.AnnounceSource = base.Audio.AnnounceSource
 	}
+	if !types.IsValidSubagentMode(strings.ToLower(strings.TrimSpace(string(cfg.Audio.SubagentMode)))) {
+		cfg.Audio.SubagentMode = base.Audio.SubagentMode
+	} else {
+		cfg.Audio.SubagentMode = types.SubagentMode(strings.ToLower(strings.TrimSpace(string(cfg.Audio.SubagentMode))))
+	}
+	if !types.IsValidCueName(strings.ToLower(strings.TrimSpace(string(cfg.Audio.SubagentCue)))) {
+		cfg.Audio.SubagentCue = base.Audio.SubagentCue
+	} else {
+		cfg.Audio.SubagentCue = types.CueName(strings.ToLower(strings.TrimSpace(string(cfg.Audio.SubagentCue))))
+	}
 	if cfg.Audio.DesktopPresenceInAuto == nil {
 		cfg.Audio.DesktopPresenceInAuto = base.Audio.DesktopPresenceInAuto
 	}
@@ -265,6 +286,12 @@ func Load(configPath string) types.RexVoiceConfig {
 	}
 	if v := strings.TrimSpace(os.Getenv("REX_VOICE_CLIP_BASE_URL")); v != "" {
 		cfg.Ntfy.ClipBaseURL = v
+	}
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("REX_VOICE_SUBAGENT_MODE"))); types.IsValidSubagentMode(v) {
+		cfg.Audio.SubagentMode = types.SubagentMode(v)
+	}
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("REX_VOICE_SUBAGENT_CUE"))); types.IsValidCueName(v) {
+		cfg.Audio.SubagentCue = types.CueName(v)
 	}
 	if v := os.Getenv("REX_VOICE_DESKTOP_PRESENCE"); v == "0" {
 		f := false

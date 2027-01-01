@@ -16,6 +16,9 @@ rex-voice config show
 # Default mode
 rex-voice config set-mode auto
 
+# Subagent and worker reply policy (suppress, cue, or speak)
+rex-voice config set-subagent cue --cue done
+
 # Mobile push notifications via ntfy
 rex-voice config set-ntfy my-private-rex-voice-topic
 rex-voice config set-ntfy my-topic --server https://ntfy.example.com --token tk_...
@@ -53,6 +56,8 @@ You can also edit mode, output device, TTS backend/voices, presence settings, an
 | `REX_VOICE_SUPPRESS_DURING_MIC` | `1` | Set to `0` to allow local speaker playback while a microphone is active |
 | `REX_VOICE_DUCK_OTHER_AUDIO` | `1` | Set to `0` to disable lowering other apps' audio on macOS while speaking locally |
 | `REX_VOICE_DUCK_LEVEL` | `0.25` | Target volume multiplier (`0.0` to `1.0`) for other macOS apps while speaking (`0.0` mutes them) |
+| `REX_VOICE_SUBAGENT_MODE` | `suppress` | Subagent and ephemeral worker Stop hook mode: `suppress`, `cue`, or `speak` |
+| `REX_VOICE_SUBAGENT_CUE` | `done` | Earcon cue played when subagent mode is `cue` (`info`, `success`, `warn`, `error`, `prompt`, `done`) |
 
 ### Text-to-speech (TTS)
 
@@ -132,6 +137,7 @@ Loaded files are cached by path and file modification time (`mtime`), so edits t
 - **Mode:** explicit `forceSpeak` or `priority: "urgent"` > pane override (`REX_BLOCK`) > project `.rex-voice.json` `mode` > global `config.json` `mode`.
 - **Voice:** explicit request `voice` > project `agentVoices[agent]` > project `voice` > global `tts.agentVoices[agent]` > global `tts.defaultVoice`.
 - **Condense, style, and cue:** explicit request field > project `.rex-voice.json` > default.
+- **Subagent mode and cue:** `REX_VOICE_SUBAGENT_MODE` / `REX_VOICE_SUBAGENT_CUE` (or legacy `REX_VOICE_ALLOW_SUBAGENT=1` / `REX_VOICE_ALLOW_WORKER=1`) > project `.rex-voice.json` `subagentMode` / `subagentCue` > global `config.json` `audio.subagentMode` / `audio.subagentCue` > default (`suppress` / `done`).
 - **Summarizer:** project `summarize.prompt`, `maxDirectChars`, and `maxSpokenChars` overlay the global summarizer settings.
 
 ### Allowed keys
@@ -144,6 +150,8 @@ Loaded files are cached by path and file modification time (`mtime`), so edits t
 | `condense` | `"auto" \| "always" \| "never"` | Default speech condensing mode |
 | `style` | `"memo" \| "alert" \| "brief" \| "verbatim"` | Default spoken rewrite style |
 | `cue` | `"info" \| "success" \| "warn" \| "error" \| "prompt" \| "done"` | Default earcon prepended before speech |
+| `subagentMode` | `"suppress" \| "cue" \| "speak"` | How Stop hooks handle subagents and ephemeral workers for this project |
+| `subagentCue` | `"info" \| "success" \| "warn" \| "error" \| "prompt" \| "done"` | Earcon played when `subagentMode` is `"cue"` |
 | `summarize` | `{ prompt?, maxDirectChars?, maxSpokenChars? }` | Safe summarizer prompt and length overrides |
 | `pronunciations` | `Record<string, string>` | Case-insensitive word/token glossary applied before TTS synthesis (leaves `rawText` unchanged) |
 | `persistRawText` | `boolean` | Set to `false` to strip `rawText` from archived clips and Stop hook payloads |

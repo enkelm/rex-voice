@@ -1419,6 +1419,12 @@ export class VoiceDaemonEngine {
       if (a.announceSource === "on-change" || a.announceSource === "always" || a.announceSource === "never") {
         this.config.audio.announceSource = a.announceSource;
       }
+      if (a.subagentMode === "suppress" || a.subagentMode === "cue" || a.subagentMode === "speak") {
+        this.config.audio.subagentMode = a.subagentMode;
+      }
+      if (typeof a.subagentCue === "string" && isValidCueName(a.subagentCue)) {
+        this.config.audio.subagentCue = a.subagentCue;
+      }
       if (typeof a.maxClips === "number" && Number.isFinite(a.maxClips) && a.maxClips >= 10) {
         this.config.audio.maxClips = Math.floor(a.maxClips);
       }

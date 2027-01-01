@@ -33,6 +33,8 @@ type ProjectConfig struct {
 	Condense       types.CondenseMode      `json:"condense,omitempty"`
 	Style          types.SpeakStyle        `json:"style,omitempty"`
 	Cue            types.CueName           `json:"cue,omitempty"`
+	SubagentMode   types.SubagentMode      `json:"subagentMode,omitempty"`
+	SubagentCue    types.CueName           `json:"subagentCue,omitempty"`
 	Summarize      *ProjectSummarizeConfig `json:"summarize,omitempty"`
 	Pronunciations map[string]string       `json:"pronunciations,omitempty"`
 	PersistRawText *bool                   `json:"persistRawText,omitempty"`
@@ -284,6 +286,18 @@ func ParseProjectConfig(raw []byte) ProjectConfig {
 	if s, ok := obj["cue"].(string); ok {
 		if trimmed := strings.TrimSpace(s); types.IsValidCueName(trimmed) {
 			cfg.Cue = types.CueName(trimmed)
+		}
+	}
+
+	if s, ok := obj["subagentMode"].(string); ok {
+		if trimmed := strings.ToLower(strings.TrimSpace(s)); types.IsValidSubagentMode(trimmed) {
+			cfg.SubagentMode = types.SubagentMode(trimmed)
+		}
+	}
+
+	if s, ok := obj["subagentCue"].(string); ok {
+		if trimmed := strings.ToLower(strings.TrimSpace(s)); types.IsValidCueName(trimmed) {
+			cfg.SubagentCue = types.CueName(trimmed)
 		}
 	}
 

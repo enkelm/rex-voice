@@ -26,7 +26,7 @@ import (
 	"github.com/enkelm/rex-voice/internal/types"
 )
 
-var version = "0.1.3"
+var version = "0.2.0"
 
 func printHelp() {
 	fmt.Printf(`rex-voice v%s - local voice output daemon, MCP server, and SQLite clip archive
@@ -47,7 +47,7 @@ Usage:
   rex-voice mcp
   rex-voice hook <agy-stop|claude-stop|codex-stop|pi-stop>
   rex-voice daemon <run|start|stop|restart|status>
-  rex-voice config [show|path|init|set-ntfy <topic> [--server <url>] [--token <tok>]|set-mode <off|on|auto>|set-summarizer <url> --model <model> [--api-key <key>] [--timeout <ms>]|clear-summarizer|set-stt <url> [--model <model>] [--api-key <key>] [--language <code>]|clear-stt]
+  rex-voice config [show|path|init|set-ntfy <topic> [--server <url>] [--token <tok>]|set-mode <off|on|auto>|set-subagent <suppress|cue|speak> [--cue <name>]|set-summarizer <url> --model <model> [--api-key <key>] [--timeout <ms>]|clear-summarizer|set-stt <url> [--model <model>] [--api-key <key>] [--language <code>]|clear-stt]
   rex-voice setup
 `, version)
 }
@@ -822,6 +822,27 @@ func runConfigCmd(rest []string, cfgPath string) int {
 		c.Mode = types.VoiceMode(rest[1])
 		_ = config.Save(c, cfgPath)
 		fmt.Printf("Saved default mode %q in %s\n", rest[1], cfgPath)
+		return 0
+	case "set-subagent":
+		if len(rest) < 2 || !types.IsValidSubagentMode(strings.ToLower(strings.TrimSpace(rest[1]))) {
+			fmt.Fprintln(os.Stderr, "Usage: rex-voice config set-subagent <suppress|cue|speak> [--cue <name>]")
+			return 1
+		}
+		c := config.Load(cfgPath)
+		c.Audio.SubagentMode = types.SubagentMode(strings.ToLower(strings.TrimSpace(rest[1])))
+		if cueVal, ok := getFlag(rest, "--cue"); ok {
+			cueNorm := strings.ToLower(strings.TrimSpace(cueVal))
+			if !types.IsValidCueName(cueNorm) {
+				fmt.Fprintf(os.Stderr, "Invalid cue %q. Expected one of: info, success, warn, error, prompt, done\n", cueVal)
+				return 1
+			}
+			c.Audio.SubagentCue = types.CueName(cueNorm)
+		}
+		if c.Audio.SubagentCue == "" {
+			c.Audio.SubagentCue = types.CueDone
+		}
+		_ = config.Save(c, cfgPath)
+		fmt.Printf("Saved subagent mode %q (cue %q) in %s\n", c.Audio.SubagentMode, c.Audio.SubagentCue, cfgPath)
 		return 0
 	case "set-ntfy":
 		if len(rest) < 2 || strings.HasPrefix(rest[1], "--") {

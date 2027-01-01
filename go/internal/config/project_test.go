@@ -181,6 +181,8 @@ func TestProjectConfigFailOpenAndStrictAllowlist(t *testing.T) {
 		"condense": "always",
 		"style": "alert",
 		"cue": "done",
+		"subagentMode": "cue",
+		"subagentCue": "info",
 		"persistRawText": false,
 		"pronunciations": {"k8s": "Kubernetes", "badNum": 42},
 		"summarize": {
@@ -216,6 +218,9 @@ func TestProjectConfigFailOpenAndStrictAllowlist(t *testing.T) {
 	if cfg.Condense != types.CondenseAlways || cfg.Style != types.StyleAlert || cfg.Cue != types.CueDone {
 		t.Fatalf("unexpected condense/style/cue: %+v", cfg)
 	}
+	if cfg.SubagentMode != types.SubagentModeCue || cfg.SubagentCue != types.CueInfo {
+		t.Fatalf("unexpected subagentMode/subagentCue: %+v", cfg)
+	}
 	if cfg.PersistRawText == nil || *cfg.PersistRawText {
 		t.Fatalf("expected persistRawText=false, got %v", cfg.PersistRawText)
 	}
@@ -248,8 +253,8 @@ func TestProjectConfigFailOpenAndStrictAllowlist(t *testing.T) {
 	}
 
 	// Invalid enum values are ignored.
-	invalid := ParseProjectConfig([]byte(`{"mode":"loud","condense":"maybe","style":"poem","cue":"bang","summarize":{"maxDirectChars":-5,"maxSpokenChars":0}}`))
-	if invalid.Mode != "" || invalid.Condense != "" || invalid.Style != "" || invalid.Cue != "" || invalid.Summarize != nil {
+	invalid := ParseProjectConfig([]byte(`{"mode":"loud","condense":"maybe","style":"poem","cue":"bang","subagentMode":"shout","subagentCue":"beep","summarize":{"maxDirectChars":-5,"maxSpokenChars":0}}`))
+	if invalid.Mode != "" || invalid.Condense != "" || invalid.Style != "" || invalid.Cue != "" || invalid.SubagentMode != "" || invalid.SubagentCue != "" || invalid.Summarize != nil {
 		t.Fatalf("expected invalid enum/negative values to be ignored, got %+v", invalid)
 	}
 }

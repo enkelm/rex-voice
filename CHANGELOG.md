@@ -2,6 +2,16 @@
 
 All notable changes to `rex-voice` are documented in this file.
 
+## v0.2.0
+
+Modular cross-harness Stop hook and subagent ingestion architecture with configurable subagent policy (`suppress`, `cue`, or `speak`) across Go, TypeScript, CLI, TUI, Web UI, and `.rex-voice.json`.
+
+### Highlights
+
+- **Per-harness extraction adapters and single-read transcript reader.** Split Stop hook extraction into a registry of harness adapters (`agy-stop`, `claude-stop`, `codex-stop`, `pi-stop`) backed by a cached `TranscriptReader` in both Go (`go/internal/hooks/`) and TypeScript (`src/hooks/`).
+- **Substantive subagent report extraction and accurate detection.** Antigravity subagent turns extract current-turn `send_message` reports (upgrading lazily to sibling `transcript_full.jsonl` when `transcript.jsonl` truncates `args.Message`) instead of lukewarm final stubs; Claude Code detects `SubagentStop` and `isSidechain: true` transcripts; Codex detects `session_meta.payload.source.subagent` without false positives on manual CLI forks; Pi allows interactive `/fork` sessions and includes `cwd` in its extension hook payload.
+- **Configurable subagent policy and cue.** Added `audio.subagentMode` (`suppress` | `cue` | `speak`, default `suppress`) and `audio.subagentCue` (default `done`) across `config.json`, per-project `.rex-voice.json`, `REX_VOICE_SUBAGENT_MODE` / `REX_VOICE_SUBAGENT_CUE`, `rex-voice config set-subagent`, `PATCH /config`, `rex-voice ui`, and the Web UI. Precedence is env override > project `.rex-voice.json` > global `config.json` > default.
+
 ## v0.1.3
 
 macOS background audio ducking during local speech playback and a `rex-voice daemon restart` CLI subcommand across both the Go and TypeScript runtimes.

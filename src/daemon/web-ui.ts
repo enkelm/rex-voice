@@ -611,6 +611,25 @@ export function renderVoiceWebUiHtml(): string {
             </select>
           </div>
           <div class="field">
+            <label for="cfgSubagentMode">Subagent Replies</label>
+            <select id="cfgSubagentMode">
+              <option value="suppress">Suppress (default)</option>
+              <option value="cue">Play cue earcon</option>
+              <option value="speak">Speak report</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="cfgSubagentCue">Subagent Cue Earcon</label>
+            <select id="cfgSubagentCue">
+              <option value="done">done (default)</option>
+              <option value="info">info</option>
+              <option value="success">success</option>
+              <option value="warn">warn</option>
+              <option value="error">error</option>
+              <option value="prompt">prompt</option>
+            </select>
+          </div>
+          <div class="field">
             <label for="cfgDuckLevel">Other Audio Duck Level (macOS)</label>
             <select id="cfgDuckLevel">
               <option value="0">0% (mute other apps)</option>
@@ -815,6 +834,8 @@ export function renderVoiceWebUiHtml(): string {
     const cfgDevice = document.getElementById("cfgDevice");
     const cfgIdleSec = document.getElementById("cfgIdleSec");
     const cfgAnnounce = document.getElementById("cfgAnnounce");
+    const cfgSubagentMode = document.getElementById("cfgSubagentMode");
+    const cfgSubagentCue = document.getElementById("cfgSubagentCue");
     const cfgPresence = document.getElementById("cfgPresence");
     const cfgSuppressMic = document.getElementById("cfgSuppressMic");
     const cfgDuckOtherAudio = document.getElementById("cfgDuckOtherAudio");
@@ -1550,6 +1571,8 @@ export function renderVoiceWebUiHtml(): string {
 
         cfgIdleSec.value = String(currentConfig.audio?.desktopIdleThresholdSec || 300);
         cfgAnnounce.value = currentConfig.audio?.announceSource || "on-change";
+        cfgSubagentMode.value = currentConfig.audio?.subagentMode || "suppress";
+        cfgSubagentCue.value = currentConfig.audio?.subagentCue || "done";
         cfgPresence.checked = currentConfig.audio?.desktopPresenceInAuto !== false;
         cfgSuppressMic.checked = currentConfig.audio?.suppressDuringMicUse !== false;
         cfgDuckOtherAudio.checked = currentConfig.audio?.duckOtherAudio !== false;
@@ -1614,6 +1637,8 @@ export function renderVoiceWebUiHtml(): string {
           preferDevice: cfgDevice.value,
           desktopIdleThresholdSec: Number(cfgIdleSec.value),
           announceSource: cfgAnnounce.value,
+          subagentMode: cfgSubagentMode.value,
+          subagentCue: cfgSubagentCue.value,
           desktopPresenceInAuto: cfgPresence.checked,
           suppressDuringMicUse: cfgSuppressMic.checked,
           duckOtherAudio: cfgDuckOtherAudio.checked,

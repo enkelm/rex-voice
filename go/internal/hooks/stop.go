@@ -2,8 +2,6 @@ package hooks
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"io"
 	"os"
@@ -35,6 +33,15 @@ func IsValidStopHookKind(v string) bool {
 	}
 }
 
+// SubagentInfo describes how a turn was identified as originating from a
+// delegated subagent or background worker, plus optional structured metadata.
+type SubagentInfo struct {
+	DetectedBy string `json:"detectedBy"`
+	ParentID   string `json:"parentId,omitempty"`
+	Role       string `json:"role,omitempty"`
+	ReportText string `json:"reportText,omitempty"`
+}
+
 type ParsedHookTurn struct {
 	Kind       StopHookKind
 	Agent      string
@@ -43,272 +50,41 @@ type ParsedHookTurn struct {
 	SessionID  string
 	Cwd        string
 	IsSubagent bool
+	Subagent   *SubagentInfo
 }
 
-func isTruthyEnv(value string) bool {
-	trimmed := strings.ToLower(strings.TrimSpace(value))
-	return trimmed != "" && trimmed != "0" && trimmed != "false" && trimmed != "no"
-}
-
-func IsSubagentAllowedEnv(lookup func(string) string) bool {
-	return isTruthyEnv(lookup("REX_VOICE_ALLOW_SUBAGENT")) || isTruthyEnv(lookup("REX_VOICE_ALLOW_WORKER"))
-}
-
-func extractPayloadCwd(payload map[string]any) string {
-	if direct := firstNonEmpty(payload, "cwd", "workingDirectory", "working_directory"); direct != "" {
-		return direct
-	}
-	for _, key := range []string{"workspacePaths", "workspace_paths"} {
-		if arr, ok := payload[key].([]any); ok {
-			for _, item := range arr {
-				if s, ok := item.(string); ok {
-					if trimmed := strings.TrimSpace(s); trimmed != "" {
-						return trimmed
-					}
-				}
-			}
-		}
-	}
-	return ""
-}
-
-func isSubagentPayload(payload map[string]any) bool {
-	if strings.EqualFold(firstNonEmpty(payload, "hookEventName", "hook_event_name"), "SubagentStop") {
-		return true
-	}
-	if b, ok := payload["isSubagent"].(bool); ok && b {
-		return true
-	}
-	if b, ok := payload["is_subagent"].(bool); ok && b {
-		return true
-	}
-	return firstNonEmpty(
-		payload,
-		"parentConversationId",
-		"parent_conversation_id",
-		"parentSessionId",
-		"parent_session_id",
-		"agentId",
-		"agent_id",
-		"subagentType",
-		"subagent_type",
-		"subagentRole",
-		"subagent_role",
-	) != ""
-}
-
-func firstNonEmpty(m map[string]any, keys ...string) string {
-	for _, k := range keys {
-		if v, ok := m[k].(string); ok {
-			if t := strings.TrimSpace(v); t != "" {
-				return t
-			}
-		}
-	}
-	return ""
-}
-
-func isAssistantRole(v any) bool {
-	s, _ := v.(string)
-	return s == "assistant" || s == "model"
-}
-
-func extractTextFromContent(content any) string {
-	if s, ok := content.(string); ok {
-		return strings.TrimSpace(s)
-	}
-	arr, ok := content.([]any)
-	if !ok {
+// EffectiveText returns the substantive subagent report when extracted by a
+// harness adapter (e.g. Antigravity send_message), otherwise RawText.
+func (t *ParsedHookTurn) EffectiveText() string {
+	if t == nil {
 		return ""
 	}
-	var parts []string
-	for _, item := range arr {
-		if s, ok := item.(string); ok {
-			if t := strings.TrimSpace(s); t != "" {
-				parts = append(parts, t)
-			}
-			continue
-		}
-		m, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		if th, ok := m["thought"].(bool); ok && th {
-			continue
-		}
-		bt, _ := m["type"].(string)
-		switch bt {
-		case "thinking", "reasoning", "tool_use", "tool_call", "toolCall", "tool_result":
-			continue
-		}
-		if txt, ok := m["text"].(string); ok && (bt == "" || bt == "text" || bt == "output_text") {
-			if t := strings.TrimSpace(txt); t != "" {
-				parts = append(parts, t)
-			}
-		}
+	if t.Subagent != nil && strings.TrimSpace(t.Subagent.ReportText) != "" {
+		return strings.TrimSpace(t.Subagent.ReportText)
 	}
-	return strings.TrimSpace(strings.Join(parts, "\n"))
+	return strings.TrimSpace(t.RawText)
 }
 
-func firstVal(m map[string]any, keys ...string) any {
-	for _, k := range keys {
-		if v, ok := m[k]; ok && v != nil {
-			return v
-		}
-	}
-	return nil
+// StopHookClient is the narrow daemon client seam required by RunStopHookWithOptions.
+type StopHookClient interface {
+	EnsureDaemon(ctx context.Context, timeout time.Duration) bool
+	Speak(ctx context.Context, req types.SpeakRequest) (types.SpeakResponse, error)
+	PlayCue(ctx context.Context, req types.CueRequest) (types.CueResponse, error)
 }
 
-func extractAssistantFromEntry(entry any) string {
-	m, ok := entry.(map[string]any)
-	if !ok {
-		return ""
-	}
-	if m["type"] == "assistant.message" {
-		if data, ok := m["data"].(map[string]any); ok {
-			if t := extractTextFromContent(firstVal(data, "content", "text")); t != "" {
-				return t
-			}
-		}
-	}
-	if msg, ok := m["message"].(map[string]any); ok {
-		if isAssistantRole(msg["role"]) || m["type"] == "assistant" {
-			if t := extractTextFromContent(firstVal(msg, "content", "parts", "text")); t != "" {
-				return t
-			}
-		}
-	}
-	if pl, ok := m["payload"].(map[string]any); ok {
-		if pl["type"] == "agent_message" {
-			if s, ok := pl["message"].(string); ok && strings.TrimSpace(s) != "" {
-				return strings.TrimSpace(s)
-			}
-		}
-		if isAssistantRole(pl["role"]) {
-			if t := extractTextFromContent(firstVal(pl, "content", "parts", "text")); t != "" {
-				return t
-			}
-		}
-	}
-	if item, ok := m["item"].(map[string]any); ok {
-		if item["type"] == "agent_message" || isAssistantRole(item["role"]) {
-			if t := extractTextFromContent(firstVal(item, "text", "content")); t != "" {
-				return t
-			}
-		}
-	}
-	if pr, ok := m["plannerResponse"].(map[string]any); ok {
-		if t := extractTextFromContent(firstVal(pr, "modifiedResponse", "response")); t != "" {
-			return t
-		}
-	}
-	if m["type"] == "PLANNER_RESPONSE" {
-		return extractTextFromContent(firstVal(m, "content", "response"))
-	}
-	typ, _ := m["type"].(string)
-	if isAssistantRole(m["role"]) || isAssistantRole(m["author"]) ||
-		typ == "assistant" || typ == "model" || typ == "agent_message" || typ == "agent_response" {
-		if t := extractTextFromContent(firstVal(m, "content", "parts", "text", "message", "response")); t != "" {
-			return t
-		}
-	}
-	return ""
+type RunStopHookOptions struct {
+	StdinText *string
+	LookupEnv func(string) string
+	Cwd       string
+	Config    *types.RexVoiceConfig
+	Client    StopHookClient
 }
 
-type transcriptInspection struct {
-	lastAssistant string
-	isSubagent    bool
-}
-
-func inspectTranscriptEntries(entries []any) transcriptInspection {
-	var out transcriptInspection
-	sawUserInput := false
-	sawSubagentDispatch := false
-
-	for _, entry := range entries {
-		m, ok := entry.(map[string]any)
-		if !ok {
-			continue
-		}
-		typ, _ := m["type"].(string)
-		src, _ := m["source"].(string)
-		role, _ := m["role"].(string)
-		if typ == "USER_INPUT" || src == "USER_EXPLICIT" || role == "user" {
-			sawUserInput = true
-			break
-		}
-		if typ == "SYSTEM_MESSAGE" || src == "SYSTEM" {
-			content := extractTextFromContent(firstVal(m, "content", "text", "message"))
-			if strings.Contains(content, "[Message]") && strings.Contains(content, "sender=") {
-				sawSubagentDispatch = true
-			}
-		}
-	}
-	out.isSubagent = !sawUserInput && sawSubagentDispatch
-
-	for i := len(entries) - 1; i >= 0; i-- {
-		if txt := extractAssistantFromEntry(entries[i]); txt != "" {
-			out.lastAssistant = txt
-			break
-		}
-	}
-	return out
-}
-
-func inspectTranscriptFile(transcriptPath string) transcriptInspection {
-	rawBytes, err := os.ReadFile(transcriptPath)
-	if err != nil {
-		return transcriptInspection{}
-	}
-	raw := string(rawBytes)
-	var entries []any
-	for _, line := range strings.Split(raw, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		var entry any
-		if json.Unmarshal([]byte(trimmed), &entry) == nil {
-			entries = append(entries, entry)
-		}
-	}
-	if len(entries) > 0 {
-		return inspectTranscriptEntries(entries)
-	}
-
-	var whole any
-	if json.Unmarshal(rawBytes, &whole) != nil {
-		return transcriptInspection{}
-	}
-	switch v := whole.(type) {
-	case []any:
-		return inspectTranscriptEntries(v)
-	case map[string]any:
-		for _, k := range []string{"messages", "entries", "steps"} {
-			if list, ok := v[k].([]any); ok {
-				return inspectTranscriptEntries(list)
-			}
-		}
-		return inspectTranscriptEntries([]any{v})
-	}
-	return transcriptInspection{}
-}
-
-func ExtractAssistantFromTranscript(transcriptPath string) string {
-	return inspectTranscriptFile(transcriptPath).lastAssistant
-}
-
-func buildTurnKey(kind StopHookKind, payload map[string]any, sessionID, rawText string) string {
-	explicit := firstNonEmpty(payload, "turnKey", "turn_key", "turnId", "turn_id", "messageId", "message_id")
-	if explicit != "" {
-		sid := sessionID
-		if sid == "" {
-			sid = "default"
-		}
-		return string(kind) + ":" + sid + ":" + explicit
-	}
-	sum := sha256.Sum256([]byte(string(kind) + "\x00" + sessionID + "\x00" + rawText))
-	return string(kind) + ":" + hex.EncodeToString(sum[:])[:16]
+type RunStopHookResult struct {
+	Spoken bool
+	Cued   bool
+	Reason string
+	ClipID string
 }
 
 func ParseStopHookInput(kind StopHookKind, stdinText string) *ParsedHookTurn {
@@ -317,101 +93,7 @@ func ParseStopHookInput(kind StopHookKind, stdinText string) *ParsedHookTurn {
 	if payload == nil {
 		payload = map[string]any{}
 	}
-
-	payloadCwd := extractPayloadCwd(payload)
-	payloadSubagent := isSubagentPayload(payload)
-
-	switch kind {
-	case HookAgyStop:
-		if fi, ok := payload["fullyIdle"].(bool); ok && !fi {
-			return nil
-		}
-		sid := firstNonEmpty(payload, "conversationId", "conversation_id", "sessionId", "session_id")
-		tp := firstNonEmpty(payload, "transcriptPath", "transcript_path")
-		raw := firstNonEmpty(payload, "lastAssistantMessage", "last_assistant_message", "assistantText", "response", "message")
-		isSubagent := payloadSubagent
-		if tp != "" && (raw == "" || !isSubagent) {
-			insp := inspectTranscriptFile(tp)
-			if raw == "" {
-				raw = insp.lastAssistant
-			}
-			if insp.isSubagent {
-				isSubagent = true
-			}
-		}
-		if raw == "" {
-			return nil
-		}
-		return &ParsedHookTurn{
-			Kind:       kind,
-			Agent:      "agy",
-			RawText:    raw,
-			SessionID:  sid,
-			Cwd:        payloadCwd,
-			IsSubagent: isSubagent,
-			TurnKey:    buildTurnKey(kind, payload, sid, raw),
-		}
-
-	case HookClaudeStop:
-		sid := firstNonEmpty(payload, "session_id", "sessionId")
-		tp := firstNonEmpty(payload, "transcript_path", "transcriptPath")
-		raw := firstNonEmpty(payload, "last_assistant_message", "lastAssistantMessage")
-		if raw == "" && tp != "" {
-			raw = ExtractAssistantFromTranscript(tp)
-		}
-		if raw == "" {
-			return nil
-		}
-		return &ParsedHookTurn{
-			Kind:       kind,
-			Agent:      "claude",
-			RawText:    raw,
-			SessionID:  sid,
-			Cwd:        payloadCwd,
-			IsSubagent: payloadSubagent,
-			TurnKey:    buildTurnKey(kind, payload, sid, raw),
-		}
-
-	case HookCodexStop:
-		sid := firstNonEmpty(payload, "session_id", "thread_id", "thread-id", "sessionId", "threadId")
-		tp := firstNonEmpty(payload, "transcript_path", "rollout_path", "transcriptPath", "rolloutPath")
-		raw := firstNonEmpty(payload, "last_assistant_message", "last-assistant-message", "lastAssistantMessage", "message")
-		if raw == "" && tp != "" {
-			raw = ExtractAssistantFromTranscript(tp)
-		}
-		if raw == "" {
-			return nil
-		}
-		return &ParsedHookTurn{
-			Kind:       kind,
-			Agent:      "codex",
-			RawText:    raw,
-			SessionID:  sid,
-			Cwd:        payloadCwd,
-			IsSubagent: payloadSubagent,
-			TurnKey:    buildTurnKey(kind, payload, sid, raw),
-		}
-
-	default: // pi-stop
-		sid := firstNonEmpty(payload, "session_id", "sessionId")
-		tp := firstNonEmpty(payload, "transcript_path", "transcriptPath")
-		raw := firstNonEmpty(payload, "last_assistant_message", "lastAssistantMessage", "assistantText", "text", "message")
-		if raw == "" && tp != "" {
-			raw = ExtractAssistantFromTranscript(tp)
-		}
-		if raw == "" {
-			return nil
-		}
-		return &ParsedHookTurn{
-			Kind:       kind,
-			Agent:      "pi",
-			RawText:    raw,
-			SessionID:  sid,
-			Cwd:        payloadCwd,
-			IsSubagent: payloadSubagent,
-			TurnKey:    buildTurnKey(kind, payload, sid, raw),
-		}
-	}
+	return adapterForKind(kind).Extract(payload, NewTranscriptReader())
 }
 
 func readStdinWithTimeout(timeout time.Duration) string {
@@ -441,13 +123,17 @@ func PrepareStopHookSpeakRequest(
 	if parsed == nil {
 		return types.SpeakRequest{}, false
 	}
+	sourceText := parsed.EffectiveText()
+	if sourceText == "" {
+		return types.SpeakRequest{}, false
+	}
 	effectiveCwd := strings.TrimSpace(parsed.Cwd)
 	if effectiveCwd == "" {
 		effectiveCwd = strings.TrimSpace(cwd)
 	}
 	projCfg := config.LoadProjectConfig(effectiveCwd)
 	sumCfg := config.MergeSummarizeConfig(cfg.Summarize, projCfg)
-	spoken := condense.CondenseForSpeech(ctx, parsed.RawText, sumCfg, condense.Options{
+	spoken := condense.CondenseForSpeech(ctx, sourceText, sumCfg, condense.Options{
 		Mode:  projCfg.Condense,
 		Style: projCfg.Style,
 	})
@@ -455,7 +141,7 @@ func PrepareStopHookSpeakRequest(
 		return types.SpeakRequest{}, false
 	}
 
-	rawText := parsed.RawText
+	rawText := sourceText
 	if projCfg.PersistRawText != nil && !*projCfg.PersistRawText {
 		rawText = ""
 	}
@@ -473,38 +159,111 @@ func PrepareStopHookSpeakRequest(
 	}, true
 }
 
-func RunStopHook(ctx context.Context, kind StopHookKind) {
-	if audio.IsWorkerPaneEnv(os.Getenv) {
-		return
+func mergeSubagentPolicyOptions(proj config.ProjectConfig, global types.AudioConfig) SubagentPolicyOptions {
+	mode := proj.SubagentMode
+	if mode == "" {
+		mode = global.SubagentMode
 	}
-	stdinText := readStdinWithTimeout(2 * time.Second)
+	cue := proj.SubagentCue
+	if cue == "" {
+		cue = global.SubagentCue
+	}
+	return SubagentPolicyOptions{Mode: mode, Cue: cue}
+}
+
+func RunStopHookWithOptions(ctx context.Context, kind StopHookKind, opts RunStopHookOptions) RunStopHookResult {
+	lookup := opts.LookupEnv
+	if lookup == nil {
+		lookup = os.Getenv
+	}
+
+	var cfg types.RexVoiceConfig
+	if opts.Config != nil {
+		cfg = *opts.Config
+	} else {
+		cfg = config.Load("")
+	}
+
+	fallbackCwd := strings.TrimSpace(opts.Cwd)
+	if fallbackCwd == "" {
+		fallbackCwd, _ = os.Getwd()
+	}
+
+	// Fast path for ephemeral worker panes when stdin isn't explicitly supplied and
+	// neither env, global config, nor the current directory's project config opts in.
+	if opts.StdinText == nil && audio.IsWorkerPaneEnv(lookup) {
+		fallbackPolicy := mergeSubagentPolicyOptions(config.LoadProjectConfig(fallbackCwd), cfg.Audio)
+		if ResolveSubagentPolicyWithConfig(lookup, fallbackPolicy) == SubagentSuppress {
+			return RunStopHookResult{Spoken: false, Reason: "worker-pane"}
+		}
+	}
+
+	var stdinText string
+	if opts.StdinText != nil {
+		stdinText = *opts.StdinText
+	} else {
+		stdinText = readStdinWithTimeout(2 * time.Second)
+	}
+
 	parsed := ParseStopHookInput(kind, stdinText)
-	if parsed == nil {
-		return
+	effectiveCwd := fallbackCwd
+	if parsed != nil && strings.TrimSpace(parsed.Cwd) != "" {
+		effectiveCwd = strings.TrimSpace(parsed.Cwd)
 	}
-	if parsed.IsSubagent && !IsSubagentAllowedEnv(os.Getenv) {
-		return
+	policyOpts := mergeSubagentPolicyOptions(config.LoadProjectConfig(effectiveCwd), cfg.Audio)
+	decision := DecideStopHookActionWithOptions(parsed, lookup, policyOpts)
+	if decision.Action == ActionSuppress {
+		return RunStopHookResult{Spoken: false, Reason: decision.Reason}
 	}
 
-	cfg := config.Load("")
-	fallbackCwd, _ := os.Getwd()
-	req, ok := PrepareStopHookSpeakRequest(
-		ctx,
-		parsed,
-		cfg,
-		fallbackCwd,
-		strings.TrimSpace(os.Getenv("REX_SESSION")),
-		strings.TrimSpace(os.Getenv("REX_BLOCK")),
-	)
+	sessionID := strings.TrimSpace(lookup("REX_SESSION"))
+	blockID := strings.TrimSpace(lookup("REX_BLOCK"))
+
+	client := opts.Client
+	if client == nil {
+		client = daemon.NewClient(cfg)
+	}
+
+	if decision.Action == ActionCue {
+		if !client.EnsureDaemon(ctx, 3*time.Second) {
+			return RunStopHookResult{Spoken: false, Reason: "daemon-unreachable"}
+		}
+		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		res, err := client.PlayCue(cctx, types.CueRequest{
+			Cue:     decision.Cue,
+			BlockID: blockID,
+			Cwd:     effectiveCwd,
+		})
+		if err != nil {
+			return RunStopHookResult{Spoken: false, Reason: "error"}
+		}
+		return RunStopHookResult{Spoken: false, Cued: res.Played, Reason: decision.Reason}
+	}
+
+	req, ok := PrepareStopHookSpeakRequest(ctx, parsed, cfg, fallbackCwd, sessionID, blockID)
 	if !ok {
-		return
+		return RunStopHookResult{Spoken: false, Reason: "empty-condensed-text"}
 	}
-
-	client := daemon.NewClient(cfg)
 	if !client.EnsureDaemon(ctx, 3*time.Second) {
-		return
+		return RunStopHookResult{Spoken: false, Reason: "daemon-unreachable"}
 	}
 	sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, _ = client.Speak(sctx, req)
+	resp, err := client.Speak(sctx, req)
+	if err != nil {
+		return RunStopHookResult{Spoken: false, Reason: "error"}
+	}
+	if resp.Skipped {
+		reason := resp.Reason
+		if reason == "" {
+			reason = "skipped"
+		}
+		return RunStopHookResult{Spoken: false, Reason: reason, ClipID: resp.Clip.ID}
+	}
+	return RunStopHookResult{Spoken: true, ClipID: resp.Clip.ID}
+}
+
+func RunStopHook(ctx context.Context, kind StopHookKind) {
+	_ = RunStopHookWithOptions(ctx, kind, RunStopHookOptions{})
 }
